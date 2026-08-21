@@ -3,10 +3,15 @@
 import {
   useEffect,
   useState,
+  type ReactNode,
 } from "react";
 
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+
+import {
+  usePathname,
+  useRouter,
+} from "next/navigation";
 
 import { createClient } from "@/lib/supabase";
 
@@ -16,26 +21,31 @@ type UserRole =
   | "tecnico"
   | "consulta";
 
+type Perfil = {
+  nombre: string | null;
+  apellido: string | null;
+  role: UserRole;
+};
+
 export function Nav() {
   const router = useRouter();
+  const pathname = usePathname();
 
   const [cerrandoSesion, setCerrandoSesion] =
     useState(false);
 
-  const [rol, setRol] =
-    useState<UserRole | null>(null);
+  const [perfil, setPerfil] =
+    useState<Perfil | null>(null);
 
-  const [cargandoRol, setCargandoRol] =
+  const [cargandoPerfil, setCargandoPerfil] =
     useState(true);
 
   useEffect(() => {
-    async function cargarRol() {
+    async function cargarPerfil() {
       const supabase = createClient();
 
       const {
-        data: {
-          user,
-        },
+        data: { user },
         error: userError,
       } = await supabase.auth.getUser();
 
@@ -45,42 +55,48 @@ export function Nav() {
           userError
         );
 
-        setCargandoRol(false);
+        setCargandoPerfil(false);
         return;
       }
 
       if (!user) {
-        setCargandoRol(false);
+        setCargandoPerfil(false);
         return;
       }
 
       const {
-        data: perfil,
+        data: perfilData,
         error: perfilError,
       } = await supabase
         .from("profiles")
-        .select("role")
+        .select(`
+          nombre,
+          apellido,
+          role
+        `)
         .eq("id", user.id)
         .single();
 
       if (perfilError) {
         console.error(
-          "Error al cargar rol:",
+          "Error al cargar perfil:",
           perfilError
         );
 
-        setCargandoRol(false);
+        setCargandoPerfil(false);
         return;
       }
 
-      setRol(
-        perfil.role as UserRole
-      );
+      setPerfil({
+        nombre: perfilData.nombre ?? null,
+        apellido: perfilData.apellido ?? null,
+        role: perfilData.role as UserRole,
+      });
 
-      setCargandoRol(false);
+      setCargandoPerfil(false);
     }
 
-    cargarRol();
+    cargarPerfil();
   }, []);
 
   async function cerrarSesion() {
@@ -92,9 +108,8 @@ export function Nav() {
 
     const supabase = createClient();
 
-    const {
-      error,
-    } = await supabase.auth.signOut();
+    const { error } =
+      await supabase.auth.signOut();
 
     if (error) {
       console.error(
@@ -114,6 +129,9 @@ export function Nav() {
     router.refresh();
   }
 
+  const rol =
+    perfil?.role ?? null;
+
   const puedeGestionarUsuarios =
     rol === "dueno" ||
     rol === "administrador";
@@ -121,90 +139,173 @@ export function Nav() {
   const puedeVerConfiguracion =
     rol === "dueno";
 
+  const nombreCompleto =
+    perfil
+      ? [
+          perfil.nombre,
+          perfil.apellido,
+        ]
+          .filter(Boolean)
+          .join(" ")
+      : "";
+
+  const iniciales =
+    nombreCompleto
+      ? nombreCompleto
+          .split(" ")
+          .map((parte) =>
+            parte
+              .charAt(0)
+              .toUpperCase()
+          )
+          .join("")
+          .slice(0, 2)
+      : "SH";
+
   return (
-    <nav
-      style={{
-        display: "flex",
-        alignItems: "center",
-        gap: 20,
-        padding: "16px 24px",
-        borderBottom:
-          "1px solid #e5e7eb",
-        backgroundColor:
-          "#ffffff",
-      }}
-    >
-      <strong
-        style={{
-          marginRight: 10,
-          whiteSpace:
-            "nowrap",
-        }}
-      >
-        Seguridad e Higiene
-      </strong>
+    <aside className="sidebar">
+      {/* MARCA */}
 
-      <Link href="/dashboard">
-        Inicio
-      </Link>
+      <div className="sidebar-brand">
+        <div className="sidebar-logo">
+          SH
+        </div>
 
-      <Link href="/clientes">
-        Clientes
-      </Link>
+        <div className="sidebar-brand-text">
+          <strong>
+            Seguridad
+          </strong>
 
-      {!cargandoRol &&
-        puedeGestionarUsuarios && (
-          <Link href="/usuarios">
-            Usuarios
-          </Link>
-        )}
+          <span>
+            e Higiene
+          </span>
+        </div>
+      </div>
 
-      {!cargandoRol &&
-        puedeVerConfiguracion && (
-          <Link href="/configuracion">
-            Configuración
-          </Link>
-        )}
+      {/* MENÚ */}
 
-      <div
-        style={{
-          marginLeft: "auto",
-          display: "flex",
-          alignItems: "center",
-          gap: 12,
-        }}
-      >
-        {!cargandoRol &&
-          rol && (
-            <span
-              style={{
-                fontSize: 14,
-                color:
-                  "#6b7280",
-                whiteSpace:
-                  "nowrap",
-              }}
+      <nav className="sidebar-menu">
+        <NavItem
+          href="/dashboard"
+          pathname={pathname}
+          icon="⌂"
+        >
+          Inicio
+        </NavItem>
+
+        <NavItem
+          href="/clientes"
+          pathname={pathname}
+          icon="▦"
+        >
+          Clientes
+        </NavItem>
+
+        {!cargandoPerfil &&
+          puedeGestionarUsuarios && (
+            <NavItem
+              href="/usuarios"
+              pathname={pathname}
+              icon="♙"
             >
-              {nombreRol(rol)}
-            </span>
+              Usuarios
+            </NavItem>
           )}
 
-        <button
-          type="button"
-          className="btn"
-          onClick={
-            cerrarSesion
-          }
-          disabled={
-            cerrandoSesion
-          }
-        >
+        {!cargandoPerfil &&
+          puedeVerConfiguracion && (
+            <NavItem
+              href="/configuracion"
+              pathname={pathname}
+              icon="⚙"
+            >
+              Configuración
+            </NavItem>
+          )}
+      </nav>
+
+      <div className="sidebar-spacer" />
+
+      {/* USUARIO */}
+
+      <div className="sidebar-user">
+        <div className="sidebar-avatar">
+          {iniciales}
+        </div>
+
+        <div className="sidebar-user-data">
+          <strong>
+            {cargandoPerfil
+              ? "Cargando..."
+              : nombreCompleto ||
+                "Usuario"}
+          </strong>
+
+          {!cargandoPerfil &&
+            rol && (
+              <span>
+                {nombreRol(rol)}
+              </span>
+            )}
+        </div>
+      </div>
+
+      {/* CERRAR SESIÓN */}
+
+      <button
+        type="button"
+        className="sidebar-logout"
+        onClick={cerrarSesion}
+        disabled={cerrandoSesion}
+      >
+        <span>
+          ↪
+        </span>
+
+        <span>
           {cerrandoSesion
             ? "Saliendo..."
             : "Cerrar sesión"}
-        </button>
-      </div>
-    </nav>
+        </span>
+      </button>
+    </aside>
+  );
+}
+
+function NavItem({
+  href,
+  pathname,
+  icon,
+  children,
+}: {
+  href: string;
+  pathname: string;
+  icon: string;
+  children: ReactNode;
+}) {
+  const activo =
+    pathname === href ||
+    pathname.startsWith(
+      `${href}/`
+    );
+
+  return (
+    <Link
+      href={href}
+      className={
+        activo
+          ? "sidebar-item sidebar-item-active"
+          : "sidebar-item"
+      }
+    >
+      <span className="sidebar-item-icon">
+        {icon}
+      </span>
+
+      <span>
+        {children}
+      </span>
+    </Link>
   );
 }
 
