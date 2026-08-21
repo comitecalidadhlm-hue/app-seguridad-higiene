@@ -1,0 +1,693 @@
+"use client";
+
+import {
+  FormEvent,
+  useState,
+} from "react";
+
+import { useRouter } from "next/navigation";
+
+import { Nav } from "@/components/Nav";
+import { createClient } from "@/lib/supabase";
+
+export default function NuevoClientePage() {
+  const router = useRouter();
+
+  const [razonSocial, setRazonSocial] =
+    useState("");
+
+  const [
+    nombreFantasia,
+    setNombreFantasia,
+  ] = useState("");
+
+  const [cuit, setCuit] =
+    useState("");
+
+  const [email, setEmail] =
+    useState("");
+
+  const [telefono, setTelefono] =
+    useState("");
+
+  const [localidad, setLocalidad] =
+    useState("");
+
+  const [provincia, setProvincia] =
+    useState("");
+
+  const [guardando, setGuardando] =
+    useState(false);
+
+  const [error, setError] =
+    useState("");
+
+  /*
+   * NORMALIZA EL CUIT
+   *
+   * Permite que el usuario escriba:
+   * 20-12345678-3
+   *
+   * pero guarda:
+   * 20123456783
+   */
+  function normalizarCuit(
+    valor: string
+  ) {
+    return valor.replace(
+      /\D/g,
+      ""
+    );
+  }
+
+  /*
+   * FORMATO VISUAL DEL CUIT
+   */
+
+  function formatearCuit(
+    valor: string
+  ) {
+    const limpio =
+      normalizarCuit(
+        valor
+      ).slice(0, 11);
+
+    if (
+      limpio.length <= 2
+    ) {
+      return limpio;
+    }
+
+    if (
+      limpio.length <= 10
+    ) {
+      return `${limpio.slice(
+        0,
+        2
+      )}-${limpio.slice(2)}`;
+    }
+
+    return `${limpio.slice(
+      0,
+      2
+    )}-${limpio.slice(
+      2,
+      10
+    )}-${limpio.slice(10)}`;
+  }
+
+  function cambiarCuit(
+    valor: string
+  ) {
+    setCuit(
+      formatearCuit(valor)
+    );
+
+    if (error) {
+      setError("");
+    }
+  }
+
+  /*
+   * GUARDAR
+   */
+
+  async function guardarCliente(
+    event: FormEvent<HTMLFormElement>
+  ) {
+    event.preventDefault();
+
+    if (guardando) {
+      return;
+    }
+
+    setError("");
+
+    const razonSocialLimpia =
+      razonSocial.trim();
+
+    const nombreFantasiaLimpio =
+      nombreFantasia.trim();
+
+    const cuitLimpio =
+      normalizarCuit(
+        cuit
+      );
+
+    const emailLimpio =
+      email.trim();
+
+    const telefonoLimpio =
+      telefono.trim();
+
+    const localidadLimpia =
+      localidad.trim();
+
+    const provinciaLimpia =
+      provincia.trim();
+
+    /*
+     * VALIDACIONES
+     */
+
+    if (!razonSocialLimpia) {
+      setError(
+        "Ingresá la razón social."
+      );
+      return;
+    }
+
+    if (!cuitLimpio) {
+      setError(
+        "Ingresá el CUIT."
+      );
+      return;
+    }
+
+    if (
+      cuitLimpio.length !== 11
+    ) {
+      setError(
+        "El CUIT debe contener 11 dígitos."
+      );
+      return;
+    }
+
+    if (
+      emailLimpio &&
+      !emailLimpio.includes("@")
+    ) {
+      setError(
+        "Ingresá un correo electrónico válido."
+      );
+      return;
+    }
+
+    setGuardando(true);
+
+    const supabase =
+      createClient();
+
+    /*
+     * COMPROBAR CUIT DUPLICADO
+     */
+
+    const {
+      data:
+        clienteExistente,
+      error:
+        errorBusqueda,
+    } = await supabase
+      .from("clients")
+      .select(
+        "id, razon_social, nombre_fantasia, cuit"
+      )
+      .eq(
+        "cuit",
+        cuitLimpio
+      )
+      .maybeSingle();
+
+    if (errorBusqueda) {
+      console.error(
+        "Error al verificar CUIT:",
+        errorBusqueda
+      );
+
+      setError(
+        `No se pudo verificar el CUIT: ${errorBusqueda.message}`
+      );
+
+      setGuardando(false);
+      return;
+    }
+
+    if (clienteExistente) {
+      const nombreExistente =
+        clienteExistente
+          .razon_social ||
+        clienteExistente
+          .nombre_fantasia ||
+        "Cliente existente";
+
+      setError(
+        `Ya existe un cliente registrado con este CUIT: ${nombreExistente}.`
+      );
+
+      setGuardando(false);
+      return;
+    }
+
+    /*
+     * CREAR CLIENTE
+     */
+
+    const {
+      data:
+        clienteCreado,
+      error:
+        errorInsert,
+    } = await supabase
+      .from("clients")
+      .insert({
+        razon_social:
+          razonSocialLimpia,
+
+        nombre_fantasia:
+          nombreFantasiaLimpio ||
+          null,
+
+        cuit:
+          cuitLimpio,
+
+        email:
+          emailLimpio ||
+          null,
+
+        telefono:
+          telefonoLimpio ||
+          null,
+
+        localidad:
+          localidadLimpia ||
+          null,
+
+        provincia:
+          provinciaLimpia ||
+          null,
+      })
+      .select("id")
+      .single();
+
+    if (errorInsert) {
+      console.error(
+        "Error al crear cliente:",
+        errorInsert
+      );
+
+      setError(
+        `No se pudo crear el cliente: ${errorInsert.message}`
+      );
+
+      setGuardando(false);
+      return;
+    }
+
+    /*
+     * IR AL CLIENTE CREADO
+     */
+
+    router.push(
+      `/clientes/${clienteCreado.id}`
+    );
+
+    router.refresh();
+  }
+
+  function cancelar() {
+    router.push(
+      "/clientes"
+    );
+  }
+
+  return (
+    <>
+      <Nav />
+
+      <main className="container">
+        {/* ENCABEZADO */}
+
+        <div
+          style={{
+            marginBottom: 24,
+          }}
+        >
+          <h1
+            style={{
+              marginBottom: 6,
+            }}
+          >
+            Nuevo cliente
+          </h1>
+
+          <p
+            style={{
+              margin: 0,
+              color: "#6b7280",
+            }}
+          >
+            Ingresá los datos principales del cliente.
+          </p>
+        </div>
+
+        <form
+          className="card"
+          onSubmit={
+            guardarCliente
+          }
+        >
+          {/* RAZÓN SOCIAL */}
+
+          <div style={campoStyle}>
+            <label
+              htmlFor="razonSocial"
+            >
+              <strong>
+                Razón social *
+              </strong>
+            </label>
+
+            <input
+              id="razonSocial"
+              type="text"
+              value={
+                razonSocial
+              }
+              onChange={(event) =>
+                setRazonSocial(
+                  event.target
+                    .value
+                )
+              }
+              placeholder="Ej.: Empresa Industrial S.R.L."
+              required
+              disabled={
+                guardando
+              }
+              style={inputStyle}
+            />
+          </div>
+
+          {/* NOMBRE FANTASÍA */}
+
+          <div style={campoStyle}>
+            <label
+              htmlFor="nombreFantasia"
+            >
+              <strong>
+                Nombre de fantasía
+              </strong>
+            </label>
+
+            <input
+              id="nombreFantasia"
+              type="text"
+              value={
+                nombreFantasia
+              }
+              onChange={(event) =>
+                setNombreFantasia(
+                  event.target
+                    .value
+                )
+              }
+              placeholder="Ej.: Industria La Pampa"
+              disabled={
+                guardando
+              }
+              style={inputStyle}
+            />
+
+            <span
+              style={
+                ayudaStyle
+              }
+            >
+              Es opcional. Utilizalo si el nombre comercial es distinto de la razón social.
+            </span>
+          </div>
+
+          {/* CUIT */}
+
+          <div style={campoStyle}>
+            <label htmlFor="cuit">
+              <strong>
+                CUIT *
+              </strong>
+            </label>
+
+            <input
+              id="cuit"
+              type="text"
+              inputMode="numeric"
+              value={cuit}
+              onChange={(event) =>
+                cambiarCuit(
+                  event.target
+                    .value
+                )
+              }
+              placeholder="20-12345678-3"
+              maxLength={13}
+              required
+              disabled={
+                guardando
+              }
+              style={inputStyle}
+            />
+
+            <span
+              style={
+                ayudaStyle
+              }
+            >
+              El sistema verificará que no exista otro cliente con el mismo CUIT.
+            </span>
+          </div>
+
+          {/* CONTACTO */}
+
+          <div style={filaStyle}>
+            <div style={campoStyle}>
+              <label htmlFor="email">
+                <strong>
+                  Correo
+                </strong>
+              </label>
+
+              <input
+                id="email"
+                type="email"
+                value={email}
+                onChange={(event) =>
+                  setEmail(
+                    event.target
+                      .value
+                  )
+                }
+                placeholder="correo@empresa.com"
+                disabled={
+                  guardando
+                }
+                style={inputStyle}
+              />
+            </div>
+
+            <div style={campoStyle}>
+              <label htmlFor="telefono">
+                <strong>
+                  Teléfono
+                </strong>
+              </label>
+
+              <input
+                id="telefono"
+                type="text"
+                value={
+                  telefono
+                }
+                onChange={(event) =>
+                  setTelefono(
+                    event.target
+                      .value
+                  )
+                }
+                placeholder="2954 123456"
+                disabled={
+                  guardando
+                }
+                style={inputStyle}
+              />
+            </div>
+          </div>
+
+          {/* UBICACIÓN */}
+
+          <div style={filaStyle}>
+            <div style={campoStyle}>
+              <label htmlFor="localidad">
+                <strong>
+                  Localidad
+                </strong>
+              </label>
+
+              <input
+                id="localidad"
+                type="text"
+                value={
+                  localidad
+                }
+                onChange={(event) =>
+                  setLocalidad(
+                    event.target
+                      .value
+                  )
+                }
+                placeholder="Ej.: Santa Rosa"
+                disabled={
+                  guardando
+                }
+                style={inputStyle}
+              />
+            </div>
+
+            <div style={campoStyle}>
+              <label htmlFor="provincia">
+                <strong>
+                  Provincia
+                </strong>
+              </label>
+
+              <input
+                id="provincia"
+                type="text"
+                value={
+                  provincia
+                }
+                onChange={(event) =>
+                  setProvincia(
+                    event.target
+                      .value
+                  )
+                }
+                placeholder="Ej.: La Pampa"
+                disabled={
+                  guardando
+                }
+                style={inputStyle}
+              />
+            </div>
+          </div>
+
+          {/* ERROR */}
+
+          {error && (
+            <div
+              style={{
+                marginBottom: 20,
+                padding: 14,
+                border:
+                  "1px solid #dc2626",
+                borderRadius: 8,
+                backgroundColor:
+                  "#fef2f2",
+              }}
+            >
+              <strong
+                style={{
+                  display: "block",
+                  marginBottom: 4,
+                  color:
+                    "#991b1b",
+                }}
+              >
+                No se pudo guardar
+              </strong>
+
+              <p
+                style={{
+                  margin: 0,
+                  color:
+                    "#b91c1c",
+                }}
+              >
+                {error}
+              </p>
+            </div>
+          )}
+
+          {/* BOTONES */}
+
+          <div
+            style={{
+              display: "flex",
+              gap: 10,
+              flexWrap: "wrap",
+            }}
+          >
+            <button
+              type="button"
+              className="btn"
+              onClick={
+                cancelar
+              }
+              disabled={
+                guardando
+              }
+            >
+              Cancelar
+            </button>
+
+            <button
+              type="submit"
+              className="btn"
+              disabled={
+                guardando
+              }
+            >
+              {guardando
+                ? "Guardando..."
+                : "Guardar cliente"}
+            </button>
+          </div>
+        </form>
+      </main>
+    </>
+  );
+}
+
+const filaStyle = {
+  display: "grid",
+
+  gridTemplateColumns:
+    "repeat(auto-fit, minmax(250px, 1fr))",
+
+  gap: 16,
+};
+
+const campoStyle = {
+  display: "flex",
+
+  flexDirection:
+    "column" as const,
+
+  gap: 8,
+
+  marginBottom: 20,
+};
+
+const inputStyle = {
+  width: "100%",
+
+  boxSizing:
+    "border-box" as const,
+
+  padding:
+    "11px 12px",
+
+  border:
+    "1px solid #d1d5db",
+
+  borderRadius: 8,
+
+  fontSize: 15,
+
+  backgroundColor:
+    "#ffffff",
+};
+
+const ayudaStyle = {
+  color: "#6b7280",
+
+  fontSize: 13,
+};
