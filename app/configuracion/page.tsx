@@ -2,10 +2,120 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import type { FormEvent, ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
 import { Nav } from "@/components/Nav";
+
+const datosIniciales = {
+  nombre_comercial: "",
+  razon_social: "",
+  cuit: "",
+  actividad_principal: "",
+  responsable_profesional: "",
+  titulo_profesional: "",
+  matricula_profesional: "",
+  especialidad: "",
+  correo_electronico: "",
+  telefono: "",
+  domicilio: "",
+  localidad: "",
+  provincia: "",
+  codigo_postal: "",
+  sitio_web: "",
+};
+
+type DatosConsultora = typeof datosIniciales;
+type Campo = keyof DatosConsultora;
+
+const grupos: {
+  titulo: string;
+  campos: {
+    nombre: Campo;
+    etiqueta: string;
+    tipo?: string;
+  }[];
+}[] = [
+  {
+    titulo: "Identificación institucional",
+    campos: [
+      {
+        nombre: "nombre_comercial",
+        etiqueta: "Nombre comercial",
+      },
+      {
+        nombre: "razon_social",
+        etiqueta: "Razón social",
+      },
+      {
+        nombre: "cuit",
+        etiqueta: "CUIT",
+      },
+      {
+        nombre: "actividad_principal",
+        etiqueta: "Actividad principal",
+      },
+    ],
+  },
+  {
+    titulo: "Responsable profesional",
+    campos: [
+      {
+        nombre: "responsable_profesional",
+        etiqueta: "Nombre y apellido",
+      },
+      {
+        nombre: "titulo_profesional",
+        etiqueta: "Título profesional",
+      },
+      {
+        nombre: "matricula_profesional",
+        etiqueta: "Matrícula profesional",
+      },
+      {
+        nombre: "especialidad",
+        etiqueta: "Especialidad",
+      },
+    ],
+  },
+  {
+    titulo: "Datos de contacto",
+    campos: [
+      {
+        nombre: "correo_electronico",
+        etiqueta: "Correo electrónico",
+        tipo: "email",
+      },
+      {
+        nombre: "telefono",
+        etiqueta: "Teléfono",
+        tipo: "tel",
+      },
+      {
+        nombre: "domicilio",
+        etiqueta: "Domicilio",
+      },
+      {
+        nombre: "localidad",
+        etiqueta: "Localidad",
+      },
+      {
+        nombre: "provincia",
+        etiqueta: "Provincia",
+      },
+      {
+        nombre: "codigo_postal",
+        etiqueta: "Código postal",
+      },
+      {
+        nombre: "sitio_web",
+        etiqueta: "Sitio web",
+        tipo: "url",
+      },
+    ],
+  },
+];
 
 const secciones = [
   {
@@ -15,7 +125,7 @@ const secciones = [
     descripcion:
       "Información institucional, razón social, CUIT, domicilio y datos de contacto.",
     detalle:
-      "Permitirá administrar los datos institucionales utilizados en informes y documentos.",
+      "Administración de los datos institucionales.",
   },
   {
     id: "identidad",
@@ -70,8 +180,26 @@ export default function ConfiguracionPage() {
   const [cargando, setCargando] = useState(true);
   const [autorizado, setAutorizado] = useState(false);
   const [error, setError] = useState("");
+
   const [seccionActiva, setSeccionActiva] =
     useState<string | null>(null);
+
+  const [datos, setDatos] =
+    useState<DatosConsultora>(datosIniciales);
+
+  const [cargandoDatos, setCargandoDatos] =
+    useState(false);
+
+  const [datosCargados, setDatosCargados] =
+    useState(false);
+
+  const [guardando, setGuardando] = useState(false);
+  const [mensaje, setMensaje] = useState("");
+  const [errorFormulario, setErrorFormulario] =
+    useState("");
+
+  const [ultimaActualizacion, setUltimaActualizacion] =
+    useState("");
 
   useEffect(() => {
     let activo = true;
@@ -125,9 +253,7 @@ export default function ConfiguracionPage() {
           );
         }
       } finally {
-        if (activo) {
-          setCargando(false);
-        }
+        if (activo) setCargando(false);
       }
     }
 
@@ -137,6 +263,144 @@ export default function ConfiguracionPage() {
       activo = false;
     };
   }, [router]);
+
+  async function cargarConsultora() {
+    setCargandoDatos(true);
+    setDatosCargados(false);
+    setErrorFormulario("");
+    setMensaje("");
+
+    try {
+      const supabase = createClient();
+
+      const { data, error } = await supabase
+        .from("configuracion_consultora")
+        .select("*")
+        .eq("id", 1)
+        .single();
+
+      if (error || !data) {
+        throw error || new Error("Registro no encontrado.");
+      }
+
+      const nuevosDatos = { ...datosIniciales };
+
+      for (const campo of Object.keys(
+        datosIniciales
+      ) as Campo[]) {
+        nuevosDatos[campo] = String(
+          data[campo] ?? ""
+        );
+      }
+
+      setDatos(nuevosDatos);
+
+      setUltimaActualizacion(
+        data.actualizado_en || ""
+      );
+
+      setDatosCargados(true);
+    } catch (error) {
+      console.error(error);
+
+      setErrorFormulario(
+        "No se pudieron cargar los datos institucionales."
+      );
+    } finally {
+      setCargandoDatos(false);
+    }
+  }
+
+  async function abrirSeccion(id: string) {
+    if (guardando || cargandoDatos) return;
+
+    if (seccionActiva === id) {
+      setSeccionActiva(null);
+      return;
+    }
+
+    setSeccionActiva(id);
+    setMensaje("");
+    setErrorFormulario("");
+
+    if (id === "consultora") {
+      await cargarConsultora();
+    }
+  }
+
+  function actualizarCampo(
+    campo: Campo,
+    valor: string
+  ) {
+    setDatos((anteriores) => ({
+      ...anteriores,
+      [campo]: valor,
+    }));
+
+    setMensaje("");
+  }
+
+  async function guardarConsultora(
+    evento: FormEvent<HTMLFormElement>
+  ) {
+    evento.preventDefault();
+
+    if (
+      guardando ||
+      !datosCargados ||
+      !autorizado
+    ) {
+      return;
+    }
+
+    setGuardando(true);
+    setMensaje("");
+    setErrorFormulario("");
+
+    try {
+      const supabase = createClient();
+
+      const datosLimpios = {
+        ...datosIniciales,
+      };
+
+      for (const campo of Object.keys(
+        datosIniciales
+      ) as Campo[]) {
+        datosLimpios[campo] =
+          datos[campo].trim();
+      }
+
+      const { data, error } = await supabase
+        .from("configuracion_consultora")
+        .update(datosLimpios)
+        .eq("id", 1)
+        .select("actualizado_en")
+        .single();
+
+      if (error || !data) {
+        throw error || new Error("No se guardaron los datos.");
+      }
+
+      setDatos(datosLimpios);
+
+      setUltimaActualizacion(
+        data.actualizado_en || ""
+      );
+
+      setMensaje(
+        "Los datos de la consultora se guardaron correctamente."
+      );
+    } catch (error) {
+      console.error(error);
+
+      setErrorFormulario(
+        "No se pudieron guardar los cambios. Verificá los permisos y la conexión."
+      );
+    } finally {
+      setGuardando(false);
+    }
+  }
 
   if (cargando) {
     return (
@@ -153,11 +417,9 @@ export default function ConfiguracionPage() {
       <main className="container">
         <div className="card">
           <h2>Acceso restringido</h2>
-
           <p>
             {error || "Acceso no autorizado."}
           </p>
-
           <Link
             href="/dashboard"
             className="btn"
@@ -168,6 +430,10 @@ export default function ConfiguracionPage() {
       </main>
     );
   }
+
+  const seccion = secciones.find(
+    (item) => item.id === seccionActiva
+  );
 
   return (
     <>
@@ -207,124 +473,376 @@ export default function ConfiguracionPage() {
           </Link>
         </header>
 
-        <div
-          className="card"
-          style={{
-            background: "#eff6ff",
-            border: "1px solid #bfdbfe",
-            marginBottom: 24,
-          }}
-        >
-          <strong style={{ color: "#1d4ed8" }}>
-            Panel de administración
-          </strong>
-
-          <p
-            style={{
-              margin: "8px 0 0",
-              color: "#475569",
-              lineHeight: 1.5,
-            }}
-          >
-            Espacio reservado al Superadministrador
-            para gestionar los parámetros generales
-            de Seguridad e Higiene.
-          </p>
-        </div>
-
-        <div
-          style={{
-            display: "grid",
-            gridTemplateColumns:
-              "repeat(auto-fit, minmax(min(100%, 280px), 1fr))",
-            gap: 18,
-          }}
-        >
-          {secciones.map((seccion) => (
-            <section
-              key={seccion.id}
+        {!seccionActiva ? (
+          <>
+            <div
               className="card"
               style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: 14,
-                minWidth: 0,
+                background: "#eff6ff",
+                border: "1px solid #bfdbfe",
+                marginBottom: 24,
               }}
             >
-              <div
-                style={{
-                  width: 48,
-                  height: 48,
-                  borderRadius: 14,
-                  background: "#eaf2ff",
-                  color: "#2563eb",
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
+              <strong
+                style={{ color: "#1d4ed8" }}
               >
-                <Icono nombre={seccion.icono} />
-              </div>
-
-              <h3 style={{ margin: 0 }}>
-                {seccion.titulo}
-              </h3>
+                Panel de administración
+              </strong>
 
               <p
                 style={{
-                  margin: 0,
-                  color: "#64748b",
-                  fontSize: 14,
-                  lineHeight: 1.6,
-                  flex: 1,
+                  margin: "8px 0 0",
+                  color: "#475569",
+                  lineHeight: 1.5,
                 }}
               >
-                {seccion.descripcion}
+                Espacio reservado al Superadministrador
+                para gestionar los parámetros generales
+                de Seguridad e Higiene.
               </p>
+            </div>
 
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns:
+                  "repeat(auto-fit, minmax(min(100%, 260px), 1fr))",
+                gap: 18,
+              }}
+            >
+              {secciones.map((item) => (
+                <section
+                  key={item.id}
+                  className="card"
+                  style={{
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 14,
+                    minWidth: 0,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: 48,
+                      height: 48,
+                      borderRadius: 14,
+                      background: "#eaf2ff",
+                      color: "#2563eb",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <Icono nombre={item.icono} />
+                  </div>
+
+                  <h3 style={{ margin: 0 }}>
+                    {item.titulo}
+                  </h3>
+
+                  <p
+                    style={{
+                      margin: 0,
+                      color: "#64748b",
+                      fontSize: 14,
+                      lineHeight: 1.6,
+                      flex: 1,
+                    }}
+                  >
+                    {item.descripcion}
+                  </p>
+
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() =>
+                      abrirSeccion(item.id)
+                    }
+                    style={{ width: "100%" }}
+                  >
+                    Ver configuración
+                  </button>
+                </section>
+              ))}
+            </div>
+          </>
+        ) : (
+          <>
+            <div
+              style={{
+                marginBottom: 20,
+                display: "flex",
+                alignItems: "center",
+                flexWrap: "wrap",
+                gap: 12,
+              }}
+            >
               <button
                 type="button"
                 className="btn"
-                aria-expanded={
-                  seccionActiva === seccion.id
-                }
+                disabled={guardando || cargandoDatos}
                 onClick={() =>
-                  setSeccionActiva(
-                    seccionActiva === seccion.id
-                      ? null
-                      : seccion.id
-                  )
+                  setSeccionActiva(null)
                 }
-                style={{ width: "100%" }}
+                style={{
+                  background: "#e2e8f0",
+                  color: "#334155",
+                }}
               >
-                {seccionActiva === seccion.id
-                  ? "Cerrar detalle"
-                  : "Ver configuración"}
+                ← Configuración
               </button>
 
-              {seccionActiva === seccion.id && (
+              <span style={{ color: "#64748b" }}>
+                {seccion?.titulo}
+              </span>
+            </div>
+
+            {seccionActiva === "consultora" ? (
+              <section className="card">
                 <div
                   style={{
-                    padding: 14,
-                    borderRadius: 10,
-                    background: "#f1f5f9",
-                    fontSize: 14,
-                    lineHeight: 1.6,
-                    color: "#475569",
+                    display: "flex",
+                    alignItems: "center",
+                    gap: 14,
+                    marginBottom: 24,
                   }}
                 >
-                  <strong>
-                    Próxima implementación
-                  </strong>
+                  <div
+                    style={{
+                      width: 52,
+                      height: 52,
+                      borderRadius: 14,
+                      background: "#eaf2ff",
+                      color: "#2563eb",
+                      display: "grid",
+                      placeItems: "center",
+                      flexShrink: 0,
+                    }}
+                  >
+                    <Icono nombre="building-2" />
+                  </div>
 
-                  <p style={{ margin: "8px 0 0" }}>
-                    {seccion.detalle}
-                  </p>
+                  <div>
+                    <h2
+                      style={{
+                        margin: "0 0 6px",
+                      }}
+                    >
+                      Perfil institucional
+                    </h2>
+
+                    <p
+                      style={{
+                        margin: 0,
+                        color: "#64748b",
+                        fontSize: 14,
+                      }}
+                    >
+                      Datos de identificación profesional
+                      e institucional.
+                    </p>
+                  </div>
                 </div>
-              )}
-            </section>
-          ))}
-        </div>
+
+                {cargandoDatos ? (
+                  <p>Cargando datos institucionales...</p>
+                ) : (
+                  <>
+                    {errorFormulario && (
+                      <div
+                        role="alert"
+                        style={{
+                          padding: 14,
+                          background: "#fef2f2",
+                          color: "#b91c1c",
+                          border: "1px solid #fecaca",
+                          borderRadius: 10,
+                          marginBottom: 20,
+                        }}
+                      >
+                        {errorFormulario}
+                      </div>
+                    )}
+
+                    {!datosCargados ? (
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={cargarConsultora}
+                      >
+                        Reintentar carga
+                      </button>
+                    ) : (
+                      <form onSubmit={guardarConsultora}>
+                        {grupos.map((grupo) => (
+                          <fieldset
+                            key={grupo.titulo}
+                            disabled={guardando}
+                            style={{
+                              border: 0,
+                              borderTop: "1px solid #e2e8f0",
+                              padding: "20px 0 8px",
+                              margin: "0 0 16px",
+                              minWidth: 0,
+                            }}
+                          >
+                            <legend
+                              style={{
+                                fontSize: 16,
+                                fontWeight: 700,
+                                color: "#172554",
+                                paddingRight: 12,
+                              }}
+                            >
+                              {grupo.titulo}
+                            </legend>
+
+                            <div
+                              style={{
+                                display: "grid",
+                                gridTemplateColumns:
+                                  "repeat(auto-fit, minmax(min(100%, 280px), 1fr))",
+                                gap: "8px 20px",
+                              }}
+                            >
+                              {grupo.campos.map((campo) => (
+                                <div key={campo.nombre}>
+                                  <label
+                                    htmlFor={campo.nombre}
+                                    style={{
+                                      display: "block",
+                                      fontWeight: 600,
+                                      fontSize: 14,
+                                      marginBottom: 5,
+                                    }}
+                                  >
+                                    {campo.etiqueta}
+                                  </label>
+
+                                  <input
+                                    id={campo.nombre}
+                                    name={campo.nombre}
+                                    className="input"
+                                    type={campo.tipo || "text"}
+                                    value={datos[campo.nombre]}
+                                    onChange={(evento) =>
+                                      actualizarCampo(
+                                        campo.nombre,
+                                        evento.target.value
+                                      )
+                                    }
+                                    placeholder={
+                                      campo.nombre === "sitio_web"
+                                        ? "https://"
+                                        : ""
+                                    }
+                                    style={{
+                                      width: "100%",
+                                    }}
+                                  />
+                                </div>
+                              ))}
+                            </div>
+                          </fieldset>
+                        ))}
+
+                        {mensaje && (
+                          <div
+                            role="status"
+                            style={{
+                              background: "#f0fdf4",
+                              color: "#166534",
+                              border: "1px solid #bbf7d0",
+                              borderRadius: 10,
+                              padding: 14,
+                              marginBottom: 18,
+                            }}
+                          >
+                            {mensaje}
+                          </div>
+                        )}
+
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            flexWrap: "wrap",
+                            gap: 14,
+                            borderTop: "1px solid #e2e8f0",
+                            paddingTop: 20,
+                          }}
+                        >
+                          <span
+                            style={{
+                              color: "#64748b",
+                              fontSize: 13,
+                            }}
+                          >
+                            {ultimaActualizacion
+                              ? `Última actualización: ${new Date(
+                                  ultimaActualizacion
+                                ).toLocaleString("es-AR", {
+                                  timeZone:
+                                    "America/Argentina/Buenos_Aires",
+                                })}`
+                              : "Sin actualizaciones registradas"}
+                          </span>
+
+                          <button
+                            type="submit"
+                            className="btn"
+                            disabled={guardando}
+                          >
+                            {guardando
+                              ? "Guardando..."
+                              : "Guardar cambios"}
+                          </button>
+                        </div>
+                      </form>
+                    )}
+                  </>
+                )}
+              </section>
+            ) : (
+              <section className="card">
+                <div
+                  style={{
+                    color: "#2563eb",
+                    marginBottom: 14,
+                  }}
+                >
+                  <Icono
+                    nombre={seccion?.icono || "settings"}
+                  />
+                </div>
+
+                <h2>{seccion?.titulo}</h2>
+
+                <p
+                  style={{
+                    color: "#64748b",
+                    lineHeight: 1.6,
+                  }}
+                >
+                  {seccion?.detalle}
+                </p>
+
+                <div
+                  style={{
+                    background: "#eff6ff",
+                    border: "1px solid #bfdbfe",
+                    borderRadius: 10,
+                    padding: 14,
+                    color: "#1d4ed8",
+                  }}
+                >
+                  Próxima implementación
+                </div>
+              </section>
+            )}
+          </>
+        )}
 
         <footer
           style={{
@@ -335,7 +853,7 @@ export default function ConfiguracionPage() {
             fontSize: 13,
           }}
         >
-          Seguridad e Higiene · Configuración V1.0
+          Seguridad e Higiene · Configuración V1.1
         </footer>
       </main>
     </>
@@ -343,41 +861,47 @@ export default function ConfiguracionPage() {
 }
 
 function Icono({ nombre }: { nombre: string }) {
-  const trazos: Record<string, React.ReactNode> = {
+  const trazos: Record<string, ReactNode> = {
     "building-2": (
       <>
-        <rect x="4" y="3" width="16" height="18" rx="2" />
+        <rect
+          x="4"
+          y="3"
+          width="16"
+          height="18"
+          rx="2"
+        />
         <path d="M9 21v-5h6v5M9 7h.01M15 7h.01M9 11h.01M15 11h.01" />
       </>
     ),
-
     palette: (
       <>
         <path d="M12 3a9 9 0 1 0 0 18h1.5a2 2 0 0 0 1.4-3.4 1.5 1.5 0 0 1 1.1-2.6H18a3 3 0 0 0 3-3c0-5-4-9-9-9Z" />
         <path d="M7.5 11h.01M10 7h.01M15 7h.01M18 11h.01" />
       </>
     ),
-
     settings: (
       <>
         <circle cx="12" cy="12" r="4" />
         <path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l3 3M16 16l3 3M19 5l-3 3M8 16l-3 3" />
       </>
     ),
-
     bell: (
       <>
         <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />
       </>
     ),
-
     database: (
       <>
-        <ellipse cx="12" cy="5" rx="8" ry="3" />
+        <ellipse
+          cx="12"
+          cy="5"
+          rx="8"
+          ry="3"
+        />
         <path d="M4 5v14c0 4 16 4 16 0V5M4 12c0 4 16 4 16 0" />
       </>
     ),
-
     "file-text": (
       <>
         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
