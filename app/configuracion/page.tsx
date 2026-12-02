@@ -478,13 +478,13 @@ export default function ConfiguracionPage() {
             <div
               className="card"
               style={{
-                background: "#eff6ff",
-                border: "1px solid #bfdbfe",
+                background: "var(--primary-soft)",
+                border: "1px solid color-mix(in srgb, var(--primary) 35%, white)",
                 marginBottom: 24,
               }}
             >
               <strong
-                style={{ color: "#1d4ed8" }}
+                style={{ color: "color-mix(in srgb, var(--primary) 35%, #172033)" }}
               >
                 Panel de administración
               </strong>
@@ -526,8 +526,8 @@ export default function ConfiguracionPage() {
                       width: 48,
                       height: 48,
                       borderRadius: 14,
-                      background: "#eaf2ff",
-                      color: "#2563eb",
+                      background: "var(--primary-soft)",
+                      color: "color-mix(in srgb, var(--primary) 35%, #172033)",
                       display: "flex",
                       alignItems: "center",
                       justifyContent: "center",
@@ -612,8 +612,8 @@ export default function ConfiguracionPage() {
                       width: 52,
                       height: 52,
                       borderRadius: 14,
-                      background: "#eaf2ff",
-                      color: "#2563eb",
+                      background: "var(--primary-soft)",
+                      color: "color-mix(in srgb, var(--primary) 35%, #172033)",
                       display: "grid",
                       placeItems: "center",
                       flexShrink: 0,
@@ -810,7 +810,7 @@ export default function ConfiguracionPage() {
               <section className="card">
                 <div
                   style={{
-                    color: "#2563eb",
+                    color: "color-mix(in srgb, var(--primary) 35%, #172033)",
                     marginBottom: 14,
                   }}
                 >
@@ -832,11 +832,11 @@ export default function ConfiguracionPage() {
 
                 <div
                   style={{
-                    background: "#eff6ff",
-                    border: "1px solid #bfdbfe",
+                    background: "var(--primary-soft)",
+                    border: "1px solid color-mix(in srgb, var(--primary) 35%, white)",
                     borderRadius: 10,
                     padding: 14,
-                    color: "#1d4ed8",
+                    color: "color-mix(in srgb, var(--primary) 35%, #172033)",
                   }}
                 >
                   Próxima implementación
@@ -855,7 +855,7 @@ export default function ConfiguracionPage() {
             fontSize: 13,
           }}
         >
-          Seguridad e Higiene · Configuración V1.2
+          Seguridad e Higiene · Configuración V1.3.1
         </footer>
       </main>
     </>
