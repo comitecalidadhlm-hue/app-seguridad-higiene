@@ -48,8 +48,8 @@ const COLORES_ROL: Record<Rol, string> = {
 
 function nombreCompleto(usuario: Perfil) {
   return (
-    `${usuario.nombre ?? ""} ${usuario.apellido ?? ""}`.trim()
-    || "Sin nombre"
+    `${usuario.nombre ?? ""} ${usuario.apellido ?? ""}`.trim() ||
+    "Sin nombre"
   );
 }
 
@@ -65,6 +65,7 @@ export default function UsuariosPage() {
   const router = useRouter();
 
   const [usuarios, setUsuarios] = useState<Perfil[]>([]);
+
   const [autorizaciones, setAutorizaciones] =
     useState<Autorizacion[]>([]);
 
@@ -72,14 +73,23 @@ export default function UsuariosPage() {
     useState<Perfil | null>(null);
 
   const [busqueda, setBusqueda] = useState("");
-  const [filtroRol, setFiltroRol] = useState("todos");
+
+  const [filtroRol, setFiltroRol] =
+    useState("todos");
+
   const [filtroEstado, setFiltroEstado] =
     useState("todos");
 
   const [cargando, setCargando] = useState(true);
+
   const [error, setError] = useState("");
+
   const [errorAutorizaciones, setErrorAutorizaciones] =
     useState("");
+
+  // ==================================================
+  // CARGA DE USUARIOS Y AUTORIZACIONES
+  // ==================================================
 
   useEffect(() => {
     let componenteActivo = true;
@@ -162,9 +172,10 @@ export default function UsuariosPage() {
           );
         }
 
-        setUsuarios(
-          (resultadoUsuarios.data ?? []) as Perfil[]
-        );
+        const listadoUsuarios =
+          (resultadoUsuarios.data ?? []) as Perfil[];
+
+        setUsuarios(listadoUsuarios);
 
         if (resultadoAutorizaciones.error) {
           setErrorAutorizaciones(
@@ -173,10 +184,10 @@ export default function UsuariosPage() {
 
           setAutorizaciones([]);
         } else {
-          setAutorizaciones(
-            (resultadoAutorizaciones.data ?? [])
-              as Autorizacion[]
-          );
+          const listadoAutorizaciones =
+            (resultadoAutorizaciones.data ?? []) as Autorizacion[];
+
+          setAutorizaciones(listadoAutorizaciones);
         }
 
       } catch (err) {
@@ -189,6 +200,7 @@ export default function UsuariosPage() {
               : "No se pudieron cargar los usuarios."
           );
         }
+
       } finally {
         if (componenteActivo) {
           setCargando(false);
@@ -203,8 +215,14 @@ export default function UsuariosPage() {
     };
   }, [router]);
 
+  // ==================================================
+  // PERMISOS DE EDICIÓN
+  // ==================================================
+
   function puedeEditar(usuario: Perfil) {
-    if (!miPerfil?.activo) return false;
+    if (!miPerfil?.activo) {
+      return false;
+    }
 
     if (miPerfil.role === "dueno") {
       return true;
@@ -216,6 +234,10 @@ export default function UsuariosPage() {
       ["tecnico", "consulta"].includes(usuario.role)
     );
   }
+
+  // ==================================================
+  // ALCANCE DE AUTORIZACIONES
+  // ==================================================
 
   function obtenerAlcance(usuario: Perfil) {
     if (!usuario.activo) {
@@ -246,10 +268,16 @@ export default function UsuariosPage() {
     }
 
     const permisos = autorizaciones.filter(
-      (a) => a.usuario_id === usuario.id && a.activo
+      (a) =>
+        a.usuario_id === usuario.id &&
+        a.activo
     );
 
-    if (permisos.some((a) => a.alcance === "global")) {
+    if (
+      permisos.some(
+        (a) => a.alcance === "global"
+      )
+    ) {
       return {
         texto: "Global autorizado",
         color: "#166534",
@@ -259,19 +287,26 @@ export default function UsuariosPage() {
 
     const clientes = new Set(
       permisos
-        .filter((a) => a.alcance === "cliente")
+        .filter(
+          (a) => a.alcance === "cliente"
+        )
         .map((a) => a.cliente_id)
         .filter(Boolean)
     ).size;
 
     const establecimientos = new Set(
       permisos
-        .filter((a) => a.alcance === "establecimiento")
+        .filter(
+          (a) => a.alcance === "establecimiento"
+        )
         .map((a) => a.establecimiento_id)
         .filter(Boolean)
     ).size;
 
-    if (clientes === 0 && establecimientos === 0) {
+    if (
+      clientes === 0 &&
+      establecimientos === 0
+    ) {
       return {
         texto: "Sin autorización",
         color: "#92400e",
@@ -283,7 +318,11 @@ export default function UsuariosPage() {
 
     if (clientes > 0) {
       partes.push(
-        `${clientes} ${clientes === 1 ? "cliente" : "clientes"}`
+        `${clientes} ${
+          clientes === 1
+            ? "cliente"
+            : "clientes"
+        }`
       );
     }
 
@@ -304,50 +343,69 @@ export default function UsuariosPage() {
     };
   }
 
-  const usuariosFiltrados = usuarios.filter((usuario) => {
-    const texto = normalizar(
-      `${nombreCompleto(usuario)} ${
-        usuario.telefono ?? ""
-      } ${ROLES[usuario.role]}`
-    );
+  // ==================================================
+  // BUSCADOR Y FILTROS
+  // ==================================================
 
-    const coincideBusqueda =
-      texto.includes(normalizar(busqueda));
-
-    const coincideRol =
-      filtroRol === "todos" ||
-      usuario.role === filtroRol;
-
-    const coincideEstado =
-      filtroEstado === "todos" ||
-      (
-        filtroEstado === "activo" &&
-        usuario.activo
-      ) ||
-      (
-        filtroEstado === "inactivo" &&
-        !usuario.activo
+  const usuariosFiltrados = usuarios.filter(
+    (usuario) => {
+      const texto = normalizar(
+        `${nombreCompleto(usuario)} ${
+          usuario.telefono ?? ""
+        } ${ROLES[usuario.role]}`
       );
 
-    return (
-      coincideBusqueda &&
-      coincideRol &&
-      coincideEstado
-    );
-  });
+      const coincideBusqueda =
+        texto.includes(normalizar(busqueda));
+
+      const coincideRol =
+        filtroRol === "todos" ||
+        usuario.role === filtroRol;
+
+      const coincideEstado =
+        filtroEstado === "todos" ||
+        (
+          filtroEstado === "activo" &&
+          usuario.activo
+        ) ||
+        (
+          filtroEstado === "inactivo" &&
+          !usuario.activo
+        );
+
+      return (
+        coincideBusqueda &&
+        coincideRol &&
+        coincideEstado
+      );
+    }
+  );
+
+  // ==================================================
+  // INDICADORES
+  // ==================================================
 
   const totalActivos = usuarios.filter(
     (u) => u.activo
   ).length;
+
+  const totalInactivos =
+    usuarios.length - totalActivos;
 
   const totalSinAutorizacion = usuarios.filter(
     (u) =>
       u.activo &&
       ["tecnico", "consulta"].includes(u.role) &&
       !autorizaciones.some(
-        (a) => a.usuario_id === u.id && a.activo
+        (a) =>
+          a.usuario_id === u.id &&
+          a.activo
       )
   ).length;
+
+  // ==================================================
+  // PANTALLA DE CARGA
+  // ==================================================
 
   if (cargando) {
     return (
@@ -365,6 +423,10 @@ export default function UsuariosPage() {
     );
   }
 
+  // ==================================================
+  // ACCESO RESTRINGIDO
+  // ==================================================
+
   if (error || !miPerfil) {
     return (
       <>
@@ -372,26 +434,38 @@ export default function UsuariosPage() {
 
         <main className="container">
           <div className="card">
+
             <h2 style={{ marginTop: 0 }}>
               Acceso no disponible
             </h2>
 
-            <p role="alert" style={{ color: "#dc2626" }}>
-              {error || "No tenés permisos para ingresar."}
+            <p
+              role="alert"
+              style={{ color: "#dc2626" }}
+            >
+              {error ||
+                "No tenés permisos para ingresar."}
             </p>
 
             <button
               className="btn"
               type="button"
-              onClick={() => router.push("/dashboard")}
+              onClick={() =>
+                router.push("/dashboard")
+              }
             >
               Volver al inicio
             </button>
+
           </div>
         </main>
       </>
     );
   }
+
+  // ==================================================
+  // INTERFAZ PRINCIPAL
+  // ==================================================
 
   return (
     <>
@@ -403,6 +477,7 @@ export default function UsuariosPage() {
 
         <div style={encabezadoStyle}>
           <div>
+
             <h1 style={{ marginBottom: 6 }}>
               Usuarios
             </h1>
@@ -410,18 +485,21 @@ export default function UsuariosPage() {
             <p style={textoSecundario}>
               Administración de usuarios, roles y autorizaciones.
             </p>
+
           </div>
 
           <button
             className="btn"
             type="button"
-            onClick={() => router.push("/usuarios/nuevo")}
+            onClick={() =>
+              router.push("/usuarios/nuevo")
+            }
           >
             Nuevo usuario
           </button>
         </div>
 
-        {/* RESUMEN */}
+        {/* INDICADORES */}
 
         <div
           className="card"
@@ -460,7 +538,7 @@ export default function UsuariosPage() {
               </small>
 
               <div style={numeroStyle}>
-                {usuarios.length - totalActivos}
+                {totalInactivos}
               </div>
             </div>
 
@@ -527,7 +605,10 @@ export default function UsuariosPage() {
 
                 {Object.entries(ROLES).map(
                   ([value, label]) => (
-                    <option key={value} value={value}>
+                    <option
+                      key={value}
+                      value={value}
+                    >
                       {label}
                     </option>
                   )
@@ -548,9 +629,17 @@ export default function UsuariosPage() {
                   setFiltroEstado(e.target.value)
                 }
               >
-                <option value="todos">Todos</option>
-                <option value="activo">Activos</option>
-                <option value="inactivo">Inactivos</option>
+                <option value="todos">
+                  Todos
+                </option>
+
+                <option value="activo">
+                  Activos
+                </option>
+
+                <option value="inactivo">
+                  Inactivos
+                </option>
               </select>
             </div>
 
@@ -601,7 +690,7 @@ export default function UsuariosPage() {
           </div>
         )}
 
-        {/* LISTADO */}
+        {/* TABLA DE USUARIOS */}
 
         <div
           className="card"
@@ -616,18 +705,36 @@ export default function UsuariosPage() {
           >
             <thead>
               <tr>
-                <th style={thStyle}>Usuario</th>
-                <th style={thStyle}>Teléfono</th>
-                <th style={thStyle}>Rol</th>
-                <th style={thStyle}>Estado</th>
-                <th style={thStyle}>Autorizaciones</th>
-                <th style={thStyle}>Acción</th>
+                <th style={thStyle}>
+                  Usuario
+                </th>
+
+                <th style={thStyle}>
+                  Teléfono
+                </th>
+
+                <th style={thStyle}>
+                  Rol
+                </th>
+
+                <th style={thStyle}>
+                  Estado
+                </th>
+
+                <th style={thStyle}>
+                  Autorizaciones
+                </th>
+
+                <th style={thStyle}>
+                  Acción
+                </th>
               </tr>
             </thead>
 
             <tbody>
               {usuariosFiltrados.map((usuario) => {
-                const alcance = obtenerAlcance(usuario);
+                const alcance =
+                  obtenerAlcance(usuario);
 
                 return (
                   <tr key={usuario.id}>
@@ -658,7 +765,8 @@ export default function UsuariosPage() {
                       <span
                         style={{
                           fontWeight: 600,
-                          color: COLORES_ROL[usuario.role],
+                          color:
+                            COLORES_ROL[usuario.role],
                         }}
                       >
                         {ROLES[usuario.role]}
@@ -760,10 +868,10 @@ export default function UsuariosPage() {
           >
             Los técnicos y usuarios de consulta requieren
             autorización administrativa para acceder a
-            clientes y establecimientos.
-            El listado muestra las autorizaciones registradas.
-            Su aplicación efectiva depende de las políticas
-            de seguridad operativas.
+            clientes y establecimientos. El listado muestra
+            las autorizaciones registradas. Su aplicación
+            efectiva depende de las políticas de seguridad
+            operativas.
           </p>
 
           {miPerfil.role === "administrador" && (
@@ -785,6 +893,10 @@ export default function UsuariosPage() {
     </>
   );
 }
+
+// ==================================================
+// ESTILOS
+// ==================================================
 
 const encabezadoStyle = {
   display: "flex",
