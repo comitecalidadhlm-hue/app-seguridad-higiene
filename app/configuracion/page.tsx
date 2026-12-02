@@ -8,6 +8,7 @@ import { createClient } from "@/lib/supabase";
 import { Nav } from "@/components/Nav";
 import IdentidadVisual from "@/components/IdentidadVisual";
 import ParametrosGenerales from "@/components/ParametrosGenerales";
+import AlertasVencimientos from "@/components/AlertasVencimientos";
 
 const datosIniciales = {
   nombre_comercial: "",
@@ -809,6 +810,8 @@ export default function ConfiguracionPage() {
               <IdentidadVisual />
             ) : seccionActiva === "parametros" ? (
               <ParametrosGenerales />
+            ) : seccionActiva === "alertas" ? (
+              <AlertasVencimientos />
             ) : (
               <section className="card">
                 <div
@@ -858,7 +861,7 @@ export default function ConfiguracionPage() {
             fontSize: 13,
           }}
         >
-          Seguridad e Higiene · Configuración V1.4
+          Seguridad e Higiene · Configuración V1.5
         </footer>
       </main>
     </>
