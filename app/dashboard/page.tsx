@@ -83,6 +83,9 @@ export default function DashboardPage() {
   const [errorReglas, setErrorReglas] = useState("");
   const [hoy, setHoy] = useState(obtenerFechaActual);
 
+  const [centroAbierto, setCentroAbierto] = useState(false);
+  const [filtroAlerta, setFiltroAlerta] = useState("todas");
+
   const [error, setError] =
     useState("");
 
@@ -416,6 +419,14 @@ export default function DashboardPage() {
 
   const visitasPendientes = visitas.filter(v => !v.cerrada).sort((a,b) => ordenar(alertaVisita(a), alertaVisita(b)));
 
+  const avisos = [
+    ...documentos.map(d => ({ clave: `doc-${d.id}`, titulo: d.titulo, categoria: "Documentación", resultado: alertaDocumento(d), href: `/clientes/${d.client_id}/establecimientos/${d.establishment_id}/documentacion/${d.id}` })),
+    ...actividades.map(a => ({ clave: `act-${a.id}`, titulo: a.titulo, categoria: "Actividades", resultado: alertaActividad(a), href: `/clientes/${a.client_id}/establecimientos/${a.establishment_id}/actividades/${a.id}` })),
+    ...visitas.map(v => ({ clave: `vis-${v.id}`, titulo: v.motivo || "Visita técnica", categoria: "Inspecciones", resultado: alertaVisita(v), href: `/clientes/${v.client_id}/establecimientos/${v.establishment_id}/visitas/${v.id}` })),
+  ].filter(a => a.resultado.mostrarDashboard)
+   .sort((a,b) => ordenar(a.resultado,b.resultado));
+  const avisosFiltrados = avisos.filter(a => filtroAlerta === "todas" || a.resultado.estado === filtroAlerta);
+
   /*
    * CARGANDO
    */
@@ -463,6 +474,34 @@ export default function DashboardPage() {
           >
             Resumen general de Seguridad e Higiene
           </p>
+        </div>
+
+        <div style={{ position: "relative", display: "flex", justifyContent: "flex-end", marginBottom: 16 }}>
+          <button type="button" className="btn" aria-expanded={centroAbierto} aria-controls="centro-alertas" onClick={() => setCentroAbierto(v => !v)}>
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>
+            <span style={{marginLeft: 8}}>Alertas ({avisos.length})</span>
+          </button>
+          {centroAbierto && <section id="centro-alertas" className="card" aria-label="Centro de alertas" style={{position:"absolute", top:"calc(100% + 8px)", right:0, width:"min(420px, 100%)", zIndex:50, boxShadow:"var(--shadow-md)"}} onKeyDown={e => {if(e.key === "Escape") setCentroAbierto(false);}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
+              <h2 style={{margin:0,fontSize:20}}>Centro de alertas</h2>
+              <button type="button" onClick={() => setCentroAbierto(false)} aria-label="Cerrar alertas" style={{background:"transparent",border:0,cursor:"pointer",fontSize:22,color:"var(--text)"}}>×</button>
+            </div>
+            {(error || errorReglas) && <p role="status" style={{color:"#92400e",fontSize:13}}>Información parcial o reglas predeterminadas. Revisá los avisos del dashboard.</p>}
+            <label htmlFor="filtro-centro-alertas" style={{fontSize:13}}>Estado</label>
+            <select id="filtro-centro-alertas" className="input" value={filtroAlerta} onChange={e => setFiltroAlerta(e.target.value)}>
+              <option value="todas">Todas ({avisos.length})</option>
+              {(["vencida","prioritaria","preventiva"] as const).map(estado => <option key={estado} value={estado}>{estado.charAt(0).toUpperCase()+estado.slice(1)} ({avisos.filter(a=>a.resultado.estado===estado).length})</option>)}
+            </select>
+            <div style={{maxHeight:360,overflowY:"auto"}}>
+              {avisosFiltrados.length === 0 && <p>No hay avisos para este filtro.</p>}
+              {avisosFiltrados.map(a => <Link key={a.clave} href={a.href} onClick={() => setCentroAbierto(false)} style={{display:"block",padding:"12px 8px",borderBottom:"1px solid var(--border)"}}>
+                <strong>{a.titulo}</strong>
+                <div style={{fontSize:12,color:"var(--text-soft)",margin:"5px 0"}}>{a.categoria} · {describirVencimiento(a.resultado.diasRestantes)}</div>
+                <span style={{color:a.resultado.color,background:a.resultado.fondo,padding:"3px 7px",borderRadius:5,fontSize:12}}>{a.resultado.etiqueta}</span>
+              </Link>)}
+            </div>
+            <p style={{fontSize:12,color:"var(--text-soft)",marginBottom:0}}>Los avisos ocultos no eliminan las obligaciones vencidas del dashboard.</p>
+          </section>}
         </div>
 
         {error && (
