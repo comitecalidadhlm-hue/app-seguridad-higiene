@@ -15,6 +15,10 @@ import {
 
 import { createClient } from "@/lib/supabase";
 
+import {
+  useIdentidad,
+} from "@/components/IdentidadProvider";
+
 type UserRole =
   | "dueno"
   | "administrador"
@@ -31,6 +35,11 @@ export function Nav() {
   const router = useRouter();
   const pathname = usePathname();
 
+  const identidad = useIdentidad();
+
+  const [logoError, setLogoError] =
+    useState(false);
+
   const [cerrandoSesion, setCerrandoSesion] =
     useState(false);
 
@@ -41,77 +50,88 @@ export function Nav() {
     useState(true);
 
   useEffect(() => {
+    setLogoError(false);
+  }, [identidad.logo_url]);
+
+  useEffect(() => {
+    let activo = true;
+
     async function cargarPerfil() {
-      const supabase = createClient();
+      try {
+        const supabase = createClient();
 
-      const {
-        data: { user },
-        error: userError,
-      } = await supabase.auth.getUser();
+        const {
+          data: { user },
+          error: userError,
+        } = await supabase.auth.getUser();
 
-      if (userError) {
-        console.error(
-          "Error al obtener usuario:",
-          userError
-        );
+        if (!activo) return;
 
-        setCargandoPerfil(false);
-        return;
+        if (userError || !user) {
+          return;
+        }
+
+        const {
+          data: perfilData,
+          error: perfilError,
+        } = await supabase
+          .from("profiles")
+          .select(`
+            nombre,
+            apellido,
+            role
+          `)
+          .eq("id", user.id)
+          .single();
+
+        if (!activo) return;
+
+        if (perfilError || !perfilData) {
+          console.error(
+            "Error al cargar perfil:",
+            perfilError
+          );
+          return;
+        }
+
+        setPerfil({
+          nombre: perfilData.nombre ?? null,
+          apellido: perfilData.apellido ?? null,
+          role: perfilData.role as UserRole,
+        });
+      } catch (error) {
+        console.error(error);
+      } finally {
+        if (activo) {
+          setCargandoPerfil(false);
+        }
       }
-
-      if (!user) {
-        setCargandoPerfil(false);
-        return;
-      }
-
-      const {
-        data: perfilData,
-        error: perfilError,
-      } = await supabase
-        .from("profiles")
-        .select(`
-          nombre,
-          apellido,
-          role
-        `)
-        .eq("id", user.id)
-        .single();
-
-      if (perfilError) {
-        console.error(
-          "Error al cargar perfil:",
-          perfilError
-        );
-
-        setCargandoPerfil(false);
-        return;
-      }
-
-      setPerfil({
-        nombre: perfilData.nombre ?? null,
-        apellido: perfilData.apellido ?? null,
-        role: perfilData.role as UserRole,
-      });
-
-      setCargandoPerfil(false);
     }
 
-    cargarPerfil();
+    void cargarPerfil();
+
+    return () => {
+      activo = false;
+    };
   }, []);
 
   async function cerrarSesion() {
-    if (cerrandoSesion) {
-      return;
-    }
+    if (cerrandoSesion) return;
 
     setCerrandoSesion(true);
 
-    const supabase = createClient();
+    try {
+      const supabase = createClient();
 
-    const { error } =
-      await supabase.auth.signOut();
+      const { error } =
+        await supabase.auth.signOut();
 
-    if (error) {
+      if (error) throw error;
+
+      router.replace("/login");
+      router.refresh();
+
+    } catch (error) {
       console.error(
         "Error al cerrar sesión:",
         error
@@ -122,15 +142,10 @@ export function Nav() {
       );
 
       setCerrandoSesion(false);
-      return;
     }
-
-    router.replace("/login");
-    router.refresh();
   }
 
-  const rol =
-    perfil?.role ?? null;
+  const rol = perfil?.role ?? null;
 
   const puedeGestionarUsuarios =
     rol === "dueno" ||
@@ -139,52 +154,86 @@ export function Nav() {
   const puedeVerConfiguracion =
     rol === "dueno";
 
-  const nombreCompleto =
-    perfil
-      ? [
-          perfil.nombre,
-          perfil.apellido,
-        ]
-          .filter(Boolean)
-          .join(" ")
-      : "";
+  const nombreCompleto = perfil
+    ? [
+        perfil.nombre,
+        perfil.apellido,
+      ]
+        .filter(Boolean)
+        .join(" ")
+    : "";
 
-  const iniciales =
-    nombreCompleto
-      ? nombreCompleto
-          .split(" ")
-          .map((parte) =>
-            parte
-              .charAt(0)
-              .toUpperCase()
-          )
-          .join("")
-          .slice(0, 2)
-      : "SH";
+  const iniciales = nombreCompleto
+    ? nombreCompleto
+        .split(/\s+/)
+        .map((parte) =>
+          parte.charAt(0).toUpperCase()
+        )
+        .join("")
+        .slice(0, 2)
+    : "SH";
+
+  const nombreMarca =
+    identidad.nombre_comercial ||
+    "Seguridad e Higiene";
+
+  const inicialesMarca =
+    nombreMarca
+      .trim()
+      .split(/\s+/)
+      .slice(0, 2)
+      .map((parte) =>
+        parte.charAt(0).toUpperCase()
+      )
+      .join("") || "SH";
+
+  const mostrarLogo =
+    identidad.logo_url && !logoError;
 
   return (
     <aside className="sidebar">
-      {/* MARCA */}
+
+      {/* MARCA INSTITUCIONAL */}
 
       <div className="sidebar-brand">
-        <div className="sidebar-logo">
-          SH
+
+        <div
+          className={
+            mostrarLogo
+              ? "sidebar-logo sidebar-logo-image"
+              : "sidebar-logo"
+          }
+        >
+          {mostrarLogo ? (
+            <img
+              src={identidad.logo_url!}
+              alt="Logotipo institucional"
+              onError={() => setLogoError(true)}
+            />
+          ) : (
+            inicialesMarca
+          )}
         </div>
 
         <div className="sidebar-brand-text">
-          <strong>
-            Seguridad
+          <strong title={nombreMarca}>
+            {nombreMarca}
           </strong>
 
           <span>
-            e Higiene
+            Gestión integral
           </span>
         </div>
+
       </div>
 
-      {/* MENÚ */}
+      {/* MENÚ PRINCIPAL */}
 
-      <nav className="sidebar-menu">
+      <nav
+        className="sidebar-menu"
+        aria-label="Menú principal"
+      >
+
         <NavItem
           href="/dashboard"
           pathname={pathname}
@@ -222,6 +271,7 @@ export function Nav() {
               Configuración
             </NavItem>
           )}
+
       </nav>
 
       <div className="sidebar-spacer" />
@@ -229,25 +279,27 @@ export function Nav() {
       {/* USUARIO */}
 
       <div className="sidebar-user">
+
         <div className="sidebar-avatar">
           {iniciales}
         </div>
 
         <div className="sidebar-user-data">
+
           <strong>
             {cargandoPerfil
               ? "Cargando..."
-              : nombreCompleto ||
-                "Usuario"}
+              : nombreCompleto || "Usuario"}
           </strong>
 
-          {!cargandoPerfil &&
-            rol && (
-              <span>
-                {nombreRol(rol)}
-              </span>
-            )}
+          {!cargandoPerfil && rol && (
+            <span>
+              {nombreRol(rol)}
+            </span>
+          )}
+
         </div>
+
       </div>
 
       {/* CERRAR SESIÓN */}
@@ -257,10 +309,10 @@ export function Nav() {
         className="sidebar-logout"
         onClick={cerrarSesion}
         disabled={cerrandoSesion}
+        aria-label="Cerrar sesión"
+        title="Cerrar sesión"
       >
-        <span>
-          ↪
-        </span>
+        <span>↪</span>
 
         <span>
           {cerrandoSesion
@@ -268,6 +320,7 @@ export function Nav() {
             : "Cerrar sesión"}
         </span>
       </button>
+
     </aside>
   );
 }
@@ -285,20 +338,29 @@ function NavItem({
 }) {
   const activo =
     pathname === href ||
-    pathname.startsWith(
-      `${href}/`
-    );
+    pathname.startsWith(`${href}/`);
 
   return (
     <Link
       href={href}
+      title={
+        typeof children === "string"
+          ? children
+          : undefined
+      }
+      aria-current={
+        activo ? "page" : undefined
+      }
       className={
         activo
           ? "sidebar-item sidebar-item-active"
           : "sidebar-item"
       }
     >
-      <span className="sidebar-item-icon">
+      <span
+        className="sidebar-item-icon"
+        aria-hidden="true"
+      >
         {icon}
       </span>
 
@@ -309,9 +371,7 @@ function NavItem({
   );
 }
 
-function nombreRol(
-  rol: UserRole
-) {
+function nombreRol(rol: UserRole) {
   switch (rol) {
     case "dueno":
       return "Superadministrador";
