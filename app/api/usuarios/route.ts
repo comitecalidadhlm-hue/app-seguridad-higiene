@@ -1,11 +1,8 @@
+
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 
-type Rol =
-  | "dueno"
-  | "administrador"
-  | "tecnico"
-  | "consulta";
+type Rol = "dueno" | "administrador" | "tecnico" | "consulta";
 
 type CrearUsuarioBody = {
   nombre?: string;
@@ -16,14 +13,12 @@ type CrearUsuarioBody = {
   role?: Rol;
 };
 
+function responderError(error: string, status: number) {
+  return NextResponse.json({ error }, { status });
+}
+
 export async function POST(request: NextRequest) {
   try {
-    /*
-     * ============================================================
-     * 1. VARIABLES DE ENTORNO
-     * ============================================================
-     */
-
     const supabaseUrl =
       process.env.NEXT_PUBLIC_SUPABASE_URL;
 
@@ -33,356 +28,156 @@ export async function POST(request: NextRequest) {
     const serviceRoleKey =
       process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-    if (!supabaseUrl) {
-      console.error(
-        "Falta NEXT_PUBLIC_SUPABASE_URL"
-      );
+    if (!supabaseUrl || !publishableKey || !serviceRoleKey) {
+      console.error("Configuración de Supabase incompleta.");
 
-      return NextResponse.json(
-        {
-          error:
-            "Falta configurar NEXT_PUBLIC_SUPABASE_URL.",
-        },
-        {
-          status: 500,
-        }
+      return responderError(
+        "La configuración del servidor está incompleta.",
+        500
       );
     }
 
-    if (!publishableKey) {
-      console.error(
-        "Falta NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"
-      );
-
-      return NextResponse.json(
-        {
-          error:
-            "Falta configurar NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY.",
-        },
-        {
-          status: 500,
-        }
-      );
-    }
-
-    if (!serviceRoleKey) {
-      console.error(
-        "Falta SUPABASE_SERVICE_ROLE_KEY"
-      );
-
-      return NextResponse.json(
-        {
-          error:
-            "Falta configurar SUPABASE_SERVICE_ROLE_KEY en el servidor.",
-        },
-        {
-          status: 500,
-        }
-      );
-    }
-
-    /*
-     * ============================================================
-     * 2. OBTENER TOKEN DEL USUARIO QUE HACE LA PETICIÓN
-     * ============================================================
-     */
+    // 1. Validar sesión
 
     const authorization =
       request.headers.get("authorization");
 
-    if (
-      !authorization ||
-      !authorization.startsWith("Bearer ")
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "No se recibió una sesión válida.",
-        },
-        {
-          status: 401,
-        }
+    if (!authorization?.startsWith("Bearer ")) {
+      return responderError(
+        "No se recibió una sesión válida.",
+        401
       );
     }
 
-    const accessToken =
-      authorization.substring(7);
+    const accessToken = authorization.substring(7).trim();
 
     if (!accessToken) {
-      return NextResponse.json(
-        {
-          error:
-            "Token de sesión inválido.",
-        },
-        {
-          status: 401,
-        }
-      );
+      return responderError("Token inválido.", 401);
     }
 
-    /*
-     * ============================================================
-     * 3. CLIENTE NORMAL
-     *
-     * Lo usamos solamente para comprobar quién está autenticado.
-     * ============================================================
-     */
-
-    const supabaseAuth =
-      createClient(
-        supabaseUrl,
-        publishableKey,
-        {
-          auth: {
-            persistSession: false,
-            autoRefreshToken: false,
-          },
-        }
-      );
+    const supabaseAuth = createClient(
+      supabaseUrl,
+      publishableKey,
+      {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+        },
+      }
+    );
 
     const {
       data: userData,
       error: userError,
-    } =
-      await supabaseAuth.auth.getUser(
-        accessToken
-      );
+    } = await supabaseAuth.auth.getUser(accessToken);
 
-    if (
-      userError ||
-      !userData.user
-    ) {
-      console.error(
-        "Error validando sesión:",
-        userError
-      );
-
-      return NextResponse.json(
-        {
-          error:
-            "La sesión no es válida o expiró.",
-        },
-        {
-          status: 401,
-        }
+    if (userError || !userData.user) {
+      return responderError(
+        "La sesión no es válida o expiró.",
+        401
       );
     }
 
-    const usuarioActual =
-      userData.user;
+    // 2. Cliente administrativo exclusivo del servidor
 
-    /*
-     * ============================================================
-     * 4. CLIENTE ADMINISTRATIVO
-     *
-     * IMPORTANTE:
-     * usa SUPABASE_SERVICE_ROLE_KEY.
-     *
-     * Este código corre únicamente en el servidor.
-     * ============================================================
-     */
+    const supabaseAdmin = createClient(
+      supabaseUrl,
+      serviceRoleKey,
+      {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+        },
+      }
+    );
 
-    const supabaseAdmin =
-      createClient(
-        supabaseUrl,
-        serviceRoleKey,
-        {
-          auth: {
-            persistSession: false,
-            autoRefreshToken: false,
-          },
-        }
-      );
-
-    /*
-     * ============================================================
-     * 5. OBTENER PERFIL Y ROL DEL USUARIO ACTUAL
-     * ============================================================
-     */
+    // 3. Verificar perfil y estado
 
     const {
       data: perfilActual,
       error: perfilActualError,
     } = await supabaseAdmin
       .from("profiles")
-      .select(`
-        id,
-        role,
-        activo
-      `)
-      .eq(
-        "id",
-        usuarioActual.id
-      )
+      .select("id, role, activo")
+      .eq("id", userData.user.id)
       .single();
 
-    if (
-      perfilActualError ||
-      !perfilActual
-    ) {
-      console.error(
-        "No se pudo obtener el perfil actual:",
-        perfilActualError
-      );
-
-      return NextResponse.json(
-        {
-          error:
-            "No se pudo validar el perfil del usuario actual.",
-        },
-        {
-          status: 403,
-        }
+    if (perfilActualError || !perfilActual) {
+      return responderError(
+        "No se pudo validar el perfil actual.",
+        403
       );
     }
 
     if (!perfilActual.activo) {
-      return NextResponse.json(
-        {
-          error:
-            "El usuario actual está inactivo.",
-        },
-        {
-          status: 403,
-        }
+      return responderError(
+        "El usuario actual está inactivo.",
+        403
       );
     }
 
-    const rolActual =
-      perfilActual.role as Rol;
-
-    /*
-     * Solo:
-     *
-     * dueno = Superadministrador
-     * administrador = Administrador
-     *
-     * pueden crear usuarios.
-     */
+    const rolActual = perfilActual.role as Rol;
 
     if (
       rolActual !== "dueno" &&
       rolActual !== "administrador"
     ) {
-      return NextResponse.json(
-        {
-          error:
-            "No tenés permisos para crear usuarios.",
-        },
-        {
-          status: 403,
-        }
+      return responderError(
+        "No tenés permisos para crear usuarios.",
+        403
       );
     }
 
-    /*
-     * ============================================================
-     * 6. LEER DATOS DEL FORMULARIO
-     * ============================================================
-     */
+    // 4. Validar formulario
 
     let body: CrearUsuarioBody;
 
     try {
-      body =
-        (await request.json()) as CrearUsuarioBody;
+      body = await request.json();
+
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        return responderError("Datos inválidos.", 400);
+      }
     } catch {
-      return NextResponse.json(
-        {
-          error:
-            "Los datos enviados no son válidos.",
-        },
-        {
-          status: 400,
-        }
+      return responderError(
+        "Los datos enviados no son válidos.",
+        400
       );
     }
 
-    const nombre =
-      String(
-        body.nombre ?? ""
-      ).trim();
+    const nombre = String(body.nombre ?? "").trim();
+    const apellido = String(body.apellido ?? "").trim();
+    const telefono = String(body.telefono ?? "").trim();
 
-    const apellido =
-      String(
-        body.apellido ?? ""
-      ).trim();
-
-    const telefono =
-      String(
-        body.telefono ?? ""
-      ).trim();
-
-    const email =
-      String(
-        body.email ?? ""
-      )
-        .trim()
-        .toLowerCase();
+    const email = String(body.email ?? "")
+      .trim()
+      .toLowerCase();
 
     const password =
-      String(
-        body.password ?? ""
-      );
+      typeof body.password === "string"
+        ? body.password
+        : "";
 
-    const role =
-      body.role;
-
-    /*
-     * ============================================================
-     * 7. VALIDACIONES
-     * ============================================================
-     */
+    const role = body.role;
 
     if (!nombre) {
-      return NextResponse.json(
-        {
-          error:
-            "El nombre es obligatorio.",
-        },
-        {
-          status: 400,
-        }
+      return responderError(
+        "El nombre es obligatorio.",
+        400
       );
     }
 
-    if (!email) {
-      return NextResponse.json(
-        {
-          error:
-            "El correo electrónico es obligatorio.",
-        },
-        {
-          status: 400,
-        }
+    if (!email || !email.includes("@")) {
+      return responderError(
+        "El correo electrónico no es válido.",
+        400
       );
     }
 
-    if (
-      !email.includes("@")
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "El correo electrónico no es válido.",
-        },
-        {
-          status: 400,
-        }
-      );
-    }
-
-    if (
-      password.length < 8
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "La contraseña debe tener al menos 8 caracteres.",
-        },
-        {
-          status: 400,
-        }
+    if (password.length < 8) {
+      return responderError(
+        "La contraseña debe tener al menos 8 caracteres.",
+        400
       );
     }
 
@@ -393,132 +188,67 @@ export async function POST(request: NextRequest) {
       "consulta",
     ];
 
-    if (
-      !role ||
-      !rolesValidos.includes(role)
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "El rol seleccionado no es válido.",
-        },
-        {
-          status: 400,
-        }
+    if (!role || !rolesValidos.includes(role)) {
+      return responderError(
+        "El rol seleccionado no es válido.",
+        400
       );
     }
 
-    /*
-     * ============================================================
-     * 8. REGLA CRÍTICA DE SEGURIDAD
-     *
-     * Un Administrador NO puede crear un Superadministrador.
-     * ============================================================
-     */
+    // 5. NUEVA MATRIZ DE SEGURIDAD
+    // Administrador: solamente técnico y consulta.
+    // Superadministrador: todos los roles.
 
     if (
       rolActual === "administrador" &&
-      role === "dueno"
+      role !== "tecnico" &&
+      role !== "consulta"
     ) {
-      return NextResponse.json(
-        {
-          error:
-            "Un Administrador no puede crear un Superadministrador.",
-        },
-        {
-          status: 403,
-        }
+      return responderError(
+        "Un Administrador solo puede crear usuarios Técnicos o de Consulta.",
+        403
       );
     }
 
-    /*
-     * ============================================================
-     * 9. CREAR USUARIO EN SUPABASE AUTH
-     * ============================================================
-     */
+    // 6. Crear cuenta en Supabase Auth
 
     const {
       data: usuarioCreado,
       error: usuarioCrearError,
-    } =
-      await supabaseAdmin.auth.admin.createUser(
-        {
-          email,
-          password,
+    } = await supabaseAdmin.auth.admin.createUser({
+      email,
+      password,
+      email_confirm: true,
+      user_metadata: {
+        nombre,
+        apellido: apellido || null,
+      },
+    });
 
-          /*
-           * Lo dejamos confirmado para que
-           * pueda ingresar directamente.
-           */
-
-          email_confirm: true,
-
-          /*
-           * Metadata opcional.
-           */
-
-          user_metadata: {
-            nombre,
-            apellido:
-              apellido || null,
-          },
-        }
-      );
-
-    if (
-      usuarioCrearError ||
-      !usuarioCreado.user
-    ) {
+    if (usuarioCrearError || !usuarioCreado.user) {
       console.error(
         "Error creando usuario Auth:",
         usuarioCrearError
       );
 
-      let mensaje =
-        usuarioCrearError?.message ||
-        "No se pudo crear el usuario.";
+      const detalle =
+        usuarioCrearError?.message?.toLowerCase() ?? "";
 
-      /*
-       * Mensaje un poco más amigable
-       * para correo ya registrado.
-       */
+      const duplicado =
+        detalle.includes("already") ||
+        detalle.includes("registered");
 
-      const mensajeLower =
-        mensaje.toLowerCase();
-
-      if (
-        mensajeLower.includes(
-          "already"
-        ) ||
-        mensajeLower.includes(
-          "registered"
-        )
-      ) {
-        mensaje =
-          "Ya existe un usuario registrado con ese correo electrónico.";
-      }
-
-      return NextResponse.json(
-        {
-          error: mensaje,
-        },
-        {
-          status: 400,
-        }
+      return responderError(
+        duplicado
+          ? "Ya existe un usuario registrado con ese correo electrónico."
+          : "No se pudo crear el usuario.",
+        400
       );
     }
 
-    const nuevoUsuario =
-      usuarioCreado.user;
+    const nuevoUsuario = usuarioCreado.user;
 
-    /*
-     * ============================================================
-     * 10. CREAR / ACTUALIZAR PROFILE
-     *
-     * Usamos UPSERT porque podría existir un trigger
-     * que haya creado automáticamente la fila.
-     * ============================================================
-     */
+    // 7. Crear o actualizar perfil
 
     const {
       data: perfilCreado,
@@ -527,136 +257,77 @@ export async function POST(request: NextRequest) {
       .from("profiles")
       .upsert(
         {
-          id:
-            nuevoUsuario.id,
-
+          id: nuevoUsuario.id,
           nombre,
-
-          apellido:
-            apellido || null,
-
-          telefono:
-            telefono || null,
-
+          apellido: apellido || null,
+          telefono: telefono || null,
           role,
-
           activo: true,
         },
         {
           onConflict: "id",
         }
       )
-      .select(`
-        id,
-        nombre,
-        apellido,
-        telefono,
-        role,
-        activo
-      `)
+      .select(
+        "id, nombre, apellido, telefono, role, activo"
+      )
       .single();
 
-    /*
-     * ============================================================
-     * 11. ROLLBACK SI FALLA PROFILE
-     *
-     * No queremos dejar una cuenta en auth.users
-     * sin su perfil correspondiente.
-     * ============================================================
-     */
+    // 8. Revertir creación si falla el perfil
 
-    if (
-      perfilCrearError ||
-      !perfilCreado
-    ) {
+    if (perfilCrearError || !perfilCreado) {
       console.error(
-        "Error creando profile:",
+        "Error creando perfil:",
         perfilCrearError
       );
 
-      const {
-        error: rollbackError,
-      } =
+      const { error: rollbackError } =
         await supabaseAdmin.auth.admin.deleteUser(
           nuevoUsuario.id
         );
 
       if (rollbackError) {
         console.error(
-          "También falló el rollback:",
+          "Error revirtiendo creación:",
           rollbackError
         );
       }
 
-      return NextResponse.json(
-        {
-          error:
-            perfilCrearError?.message ||
-            "No se pudo crear el perfil del usuario.",
-        },
-        {
-          status: 500,
-        }
+      return responderError(
+        "No se pudo crear el perfil del usuario.",
+        500
       );
     }
 
-    /*
-     * ============================================================
-     * 12. RESPUESTA EXITOSA
-     * ============================================================
-     */
+    // 9. Los usuarios operativos se crean sin
+    // autorizaciones de acceso a clientes.
+    // Las autorizaciones se gestionan por separado.
 
     return NextResponse.json(
       {
         ok: true,
-
         usuario: {
-          id:
-            nuevoUsuario.id,
-
-          email:
-            nuevoUsuario.email,
-
-          nombre:
-            perfilCreado.nombre,
-
-          apellido:
-            perfilCreado.apellido,
-
-          telefono:
-            perfilCreado.telefono,
-
-          role:
-            perfilCreado.role,
-
-          activo:
-            perfilCreado.activo,
+          id: nuevoUsuario.id,
+          email: nuevoUsuario.email,
+          nombre: perfilCreado.nombre,
+          apellido: perfilCreado.apellido,
+          telefono: perfilCreado.telefono,
+          role: perfilCreado.role,
+          activo: perfilCreado.activo,
         },
       },
-      {
-        status: 201,
-      }
+      { status: 201 }
     );
-  } catch (error) {
-    /*
-     * ============================================================
-     * ERROR GENERAL
-     * ============================================================
-     */
 
+  } catch (error) {
     console.error(
-      "Error inesperado en POST /api/usuarios:",
+      "Error en POST /api/usuarios:",
       error
     );
 
-    return NextResponse.json(
-      {
-        error:
-          "Ocurrió un error inesperado al crear el usuario.",
-      },
-      {
-        status: 500,
-      }
+    return responderError(
+      "Ocurrió un error inesperado al crear el usuario.",
+      500
     );
   }
 }
