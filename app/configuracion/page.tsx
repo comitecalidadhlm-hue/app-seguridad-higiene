@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
 import { Nav } from "@/components/Nav";
 import IdentidadVisual from "@/components/IdentidadVisual";
+import ParametrosGenerales from "@/components/ParametrosGenerales";
 
 const datosIniciales = {
   nombre_comercial: "",
@@ -806,6 +807,8 @@ export default function ConfiguracionPage() {
               </section>
             ) : seccionActiva === "identidad" ? (
               <IdentidadVisual />
+            ) : seccionActiva === "parametros" ? (
+              <ParametrosGenerales />
             ) : (
               <section className="card">
                 <div
@@ -855,7 +858,7 @@ export default function ConfiguracionPage() {
             fontSize: 13,
           }}
         >
-          Seguridad e Higiene · Configuración V1.3.1
+          Seguridad e Higiene · Configuración V1.4
         </footer>
       </main>
     </>
