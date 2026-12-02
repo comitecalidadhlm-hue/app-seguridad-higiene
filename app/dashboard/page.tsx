@@ -11,6 +11,7 @@ import Link from "next/link";
 
 import { Nav } from "@/components/Nav";
 import { createClient } from "@/lib/supabase";
+import { clasificarAlerta, obtenerFechaActual, prioridadAlerta, describirVencimiento, type ReglaAlerta, type ResultadoAlerta } from "@/lib/alertas";
 
 type Actividad = {
   id: string;
@@ -78,8 +79,17 @@ export default function DashboardPage() {
   const [cargando, setCargando] =
     useState(true);
 
+  const [reglas, setReglas] = useState<ReglaAlerta[]>([]);
+  const [errorReglas, setErrorReglas] = useState("");
+  const [hoy, setHoy] = useState(obtenerFechaActual);
+
   const [error, setError] =
     useState("");
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setHoy(obtenerFechaActual()), 60000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     async function cargarDashboard() {
@@ -310,6 +320,13 @@ export default function DashboardPage() {
         );
       }
 
+      const { data: reglasData, error: reglasError } = await supabase
+        .from("configuracion_alertas")
+        .select("categoria,dias_preventiva,dias_prioritaria,habilitada,mostrar_dashboard");
+      if (reglasError || !reglasData || reglasData.length !== 7) {
+        setErrorReglas("No se pudieron cargar todas las reglas de alertas. Se utilizan valores predeterminados para las reglas faltantes.");
+      }
+      if (!reglasError && reglasData) setReglas(reglasData as ReglaAlerta[]);
       setCargando(false);
     }
 
@@ -319,20 +336,6 @@ export default function DashboardPage() {
   /*
    * FECHAS
    */
-
-  function obtenerHoy() {
-    const hoy =
-      new Date();
-
-    hoy.setHours(
-      0,
-      0,
-      0,
-      0
-    );
-
-    return hoy;
-  }
 
   function convertirFecha(
     fecha: string
@@ -363,134 +366,23 @@ export default function DashboardPage() {
    * DOCUMENTACIÓN
    */
 
-  function calcularEstadoDocumento(
-    documento: Documento
-  ) {
-    if (
-      documento.estado ===
-      "archivado"
-    ) {
-      return "Archivado";
-    }
-
-    if (
-      !documento.fecha_vencimiento
-    ) {
-      return "Vigente";
-    }
-
-    const hoy =
-      obtenerHoy();
-
-    const vencimiento =
-      convertirFecha(
-        documento.fecha_vencimiento
-      );
-
-    const diferencia =
-      vencimiento.getTime() -
-      hoy.getTime();
-
-    const dias =
-      Math.ceil(
-        diferencia /
-          (1000 *
-            60 *
-            60 *
-            24)
-      );
-
-    if (dias < 0) {
-      return "Vencido";
-    }
-
-    if (dias <= 30) {
-      return "Por vencer";
-    }
-
-    return "Vigente";
+  function alertaDocumento(documento: Documento) {
+    return clasificarAlerta({ categoria: "documentacion", fecha: documento.fecha_vencimiento, resuelta: documento.estado === "archivado", reglas, hoy });
   }
-
-  /*
-   * ACTIVIDADES
-   */
-
-  const actividadesPendientes =
-    useMemo(
-      () =>
-        actividades.filter(
-          (actividad) =>
-            actividad.estado !==
-            "finalizada"
-        ),
-      [actividades]
-    );
-
-  const actividadesVencidas =
-    useMemo(() => {
-      const hoy =
-        obtenerHoy();
-
-      return actividades.filter(
-        (actividad) => {
-          if (
-            actividad.estado ===
-              "finalizada" ||
-            !actividad.fecha_vencimiento
-          ) {
-            return false;
-          }
-
-          return (
-            convertirFecha(
-              actividad.fecha_vencimiento
-            ) < hoy
-          );
-        }
-      );
-    }, [actividades]);
-
-  /*
-   * DOCUMENTACIÓN
-   */
-
-  const documentosPorVencer =
-    useMemo(
-      () =>
-        documentos.filter(
-          (documento) =>
-            calcularEstadoDocumento(
-              documento
-            ) ===
-            "Por vencer"
-        ),
-      [documentos]
-    );
-
-  const documentosVencidos =
-    useMemo(
-      () =>
-        documentos.filter(
-          (documento) =>
-            calcularEstadoDocumento(
-              documento
-            ) ===
-            "Vencido"
-        ),
-      [documentos]
-    );
-
-  const documentosAtencion =
-    useMemo(
-      () => [
-        ...documentosVencidos,
-        ...documentosPorVencer,
-      ],
-      [
-        documentosVencidos,
-        documentosPorVencer,
-      ]
-    );
+  function alertaActividad(actividad: Actividad) {
+    return clasificarAlerta({ categoria: "actividades", fecha: actividad.fecha_vencimiento, resuelta: actividad.estado === "finalizada", reglas, hoy });
+  }
+  function alertaVisita(visita: Visita) {
+    return clasificarAlerta({ categoria: "inspecciones", fecha: visita.fecha_programada, resuelta: visita.cerrada || Boolean(visita.fecha_inicio), reglas, hoy });
+  }
+  function ordenar(a: ResultadoAlerta, b: ResultadoAlerta) {
+    return prioridadAlerta(a.estado) - prioridadAlerta(b.estado) || (a.diasRestantes ?? Infinity) - (b.diasRestantes ?? Infinity);
+  }
+  const actividadesPendientes = actividades.filter(a => a.estado !== "finalizada").sort((a,b) => ordenar(alertaActividad(a), alertaActividad(b)));
+  const actividadesVencidas = actividadesPendientes.filter(a => alertaActividad(a).estado === "vencida");
+  const documentosPorVencer = documentos.filter(d => { const r = alertaDocumento(d); return r.mostrarDashboard && (r.estado === "preventiva" || r.estado === "prioritaria"); });
+  const documentosVencidos = documentos.filter(d => alertaDocumento(d).estado === "vencida");
+  const documentosAtencion = [...documentosVencidos, ...documentosPorVencer].sort((a,b) => ordenar(alertaDocumento(a), alertaDocumento(b)));
 
   /*
    * RIESGOS
@@ -522,15 +414,7 @@ export default function DashboardPage() {
    * VISITAS
    */
 
-  const visitasPendientes =
-    useMemo(
-      () =>
-        visitas.filter(
-          (visita) =>
-            !visita.cerrada
-        ),
-      [visitas]
-    );
+  const visitasPendientes = visitas.filter(v => !v.cerrada).sort((a,b) => ordenar(alertaVisita(a), alertaVisita(b)));
 
   /*
    * CARGANDO
@@ -602,6 +486,7 @@ export default function DashboardPage() {
           </div>
         )}
 
+        {errorReglas && <p role="alert" style={{color:"#92400e"}}>{errorReglas}</p>}
         {/* INDICADORES */}
 
         <div
@@ -747,10 +632,7 @@ export default function DashboardPage() {
                       (
                         documento
                       ) => {
-                        const estado =
-                          calcularEstadoDocumento(
-                            documento
-                          );
+                        const alerta = alertaDocumento(documento);
 
                         return (
                           <tr
@@ -795,19 +677,7 @@ export default function DashboardPage() {
                                 tdStyle
                               }
                             >
-                              <strong
-                                style={{
-                                  color:
-                                    estado ===
-                                    "Vencido"
-                                      ? "#b91c1c"
-                                      : "#b45309",
-                                }}
-                              >
-                                {
-                                  estado
-                                }
-                              </strong>
+                              <EtiquetaAlerta resultado={alerta} base="Vigente" />
                             </td>
 
                             <td
@@ -889,18 +759,7 @@ export default function DashboardPage() {
                       (
                         actividad
                       ) => {
-                        let vencida =
-                          false;
-
-                        if (
-                          actividad.fecha_vencimiento
-                        ) {
-                          vencida =
-                            convertirFecha(
-                              actividad.fecha_vencimiento
-                            ) <
-                            obtenerHoy();
-                        }
+                        const alerta = alertaActividad(actividad);
 
                         return (
                           <tr
@@ -944,18 +803,7 @@ export default function DashboardPage() {
                                 tdStyle
                               }
                             >
-                              <strong
-                                style={{
-                                  color:
-                                    vencida
-                                      ? "#b91c1c"
-                                      : "#111827",
-                                }}
-                              >
-                                {vencida
-                                  ? "Vencida"
-                                  : "Pendiente"}
-                              </strong>
+                              <EtiquetaAlerta resultado={alerta} base="Pendiente" />
                             </td>
 
                             <td
@@ -1188,9 +1036,7 @@ export default function DashboardPage() {
                               tdStyle
                             }
                           >
-                            {visita.fecha_inicio
-                              ? "En curso"
-                              : "Pendiente"}
+                            {visita.fecha_inicio ? "En curso" : <EtiquetaAlerta resultado={alertaVisita(visita)} base="Pendiente" />}
                           </td>
 
                           <td
@@ -1391,3 +1237,8 @@ const tdStyle = {
   verticalAlign:
     "top" as const,
 };
+function EtiquetaAlerta({ resultado, base }: { resultado: ResultadoAlerta; base: string }) {
+  const visible = resultado.estado === "vencida" || resultado.mostrarDashboard;
+  if (!visible) return <span>{base}</span>;
+  return <span title={describirVencimiento(resultado.diasRestantes)} style={{color: resultado.color, background: resultado.fondo, borderRadius: 6, padding: "4px 8px", fontWeight: 700}}>{resultado.etiqueta}</span>;
+}
