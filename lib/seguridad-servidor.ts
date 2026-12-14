@@ -163,7 +163,17 @@ export async function validarSesion(
     );
   }
 
-  if (credenciales?.cambio_obligatorio) {
+  if (credenciales?.operacion_en_curso) {
+    throw new ErrorSeguridad(
+      "Existe una operación de seguridad en curso.",
+      409
+    );
+  }
+
+  const cambioObligatorio =
+    credenciales?.cambio_obligatorio === true;
+
+  if (cambioObligatorio) {
     const vencimiento =
       credenciales.contraseña_provisoria_vence_en;
 
@@ -185,6 +195,49 @@ export async function validarSesion(
       throw new ErrorSeguridad(
         "Debés cambiar tu contraseña antes de continuar.",
         403
+      );
+    }
+  }
+
+  // Verificar las restricciones de seguridad
+  // utilizando el token real del usuario.
+
+  if (!cambioObligatorio) {
+    const supabaseUsuario = createClient(
+      process.env.NEXT_PUBLIC_SUPABASE_URL!,
+      process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY!,
+      {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+        },
+        global: {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        },
+      }
+    );
+
+    const {
+      data: habilitado,
+      error: validacionError,
+    } = await supabaseUsuario.rpc(
+      "credenciales_habilitadas"
+    );
+
+    if (validacionError) {
+      throw new ErrorSeguridad(
+        "No se pudo verificar la seguridad de la sesión.",
+        500
+      );
+    }
+
+    if (habilitado !== true) {
+      throw new ErrorSeguridad(
+        "La sesión ya no está habilitada. Ingresá nuevamente.",
+        401
       );
     }
   }
