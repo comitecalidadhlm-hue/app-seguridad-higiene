@@ -3,7 +3,10 @@ import {
   NextResponse,
 } from "next/server";
 
-import { randomInt } from "node:crypto";
+import {
+  randomInt,
+  randomUUID,
+} from "node:crypto";
 
 import {
   validarSesion,
@@ -13,7 +16,6 @@ import {
 } from "@/lib/seguridad-servidor";
 
 export const runtime = "nodejs";
-
 export const dynamic = "force-dynamic";
 
 function responder(
@@ -78,17 +80,14 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Protección temporal durante el desarrollo.
-    // No habilitar hasta completar las pruebas.
-
     if (
       process.env.RESTABLECIMIENTO_PASSWORD_HABILITADO
-      !== "true"
+        !== "true"
     ) {
       return responder(
         {
           error:
-            "El restablecimiento de contraseñas todavía no está habilitado.",
+            "El restablecimiento todavía no está habilitado.",
         },
         503
       );
@@ -118,7 +117,7 @@ export async function POST(request: NextRequest) {
 
     if (!uuidValido.test(usuarioId)) {
       return responder(
-        { error: "Identificador de usuario inválido." },
+        { error: "Identificador inválido." },
         400
       );
     }
@@ -158,113 +157,250 @@ export async function POST(request: NextRequest) {
       return responder(
         {
           error:
-            "No estás autorizado a restablecer las credenciales de este usuario.",
+            "No estás autorizado a restablecer este usuario.",
         },
         403
       );
     }
 
-    const passwordProvisoria = generarPassword();
-
-    const ahora = new Date();
-
-    const vencimiento = new Date(
-      ahora.getTime() + 24 * 60 * 60 * 1000
-    );
-
-    // Primero bloquear el acceso operativo.
+    const operacionId = randomUUID();
 
     const {
+      data: bloqueo,
       error: bloqueoError,
-    } = await supabaseAdmin
-      .from("seguridad_credenciales")
-      .upsert(
-        {
-          usuario_id: usuarioId,
-          cambio_obligatorio: true,
-          contraseña_provisoria_emitida_en:
-            ahora.toISOString(),
-          contraseña_provisoria_vence_en:
-            vencimiento.toISOString(),
-          restablecido_por: actor.id,
-          actualizado_en: ahora.toISOString(),
-        },
-        {
-          onConflict: "usuario_id",
-        }
-      );
-
-    if (bloqueoError) {
-      return responder(
-        {
-          error:
-            "No se pudo preparar el restablecimiento seguro.",
-        },
-        500
-      );
-    }
-
-    // Actualizar la contraseña mediante Supabase Auth.
-
-    const {
-      error: passwordError,
-    } = await supabaseAdmin.auth.admin.updateUserById(
-      usuarioId,
+    } = await supabaseAdmin.rpc(
+      "iniciar_operacion_credenciales",
       {
-        password: passwordProvisoria,
+        p_usuario_id: usuarioId,
+        p_operacion_id: operacionId,
       }
     );
 
-    if (passwordError) {
-      await supabaseAdmin
+    if (bloqueoError || bloqueo !== true) {
+      return responder(
+        {
+          error:
+            "No se pudo iniciar la operación. Puede existir otra operación en curso.",
+        },
+        409
+      );
+    }
+
+    async function registrarEvento(
+      resultado: "exitoso" | "fallido"
+    ) {
+      const { error } = await supabaseAdmin
         .from("historial_credenciales")
         .insert({
           usuario_id: usuarioId,
           ejecutado_por: actor.id,
           evento: "restablecimiento",
           motivo,
-          resultado: "fallido",
+          resultado,
         });
 
-      return responder(
-        {
-          error:
-            "No se pudo actualizar la contraseña. El acceso permanece bloqueado por seguridad. Reintentá el restablecimiento.",
-        },
-        500
-      );
+      return !error;
     }
 
-    const {
-      error: historialError,
-    } = await supabaseAdmin
-      .from("historial_credenciales")
-      .insert({
+    async function finalizarOperacion() {
+      const { data, error } =
+        await supabaseAdmin.rpc(
+          "finalizar_operacion_credenciales",
+          {
+            p_usuario_id: usuarioId,
+            p_operacion_id: operacionId,
+          }
+        );
+
+      return !error && data === true;
+    }
+
+    try {
+      // Revalidar los permisos después de
+      // adquirir el bloqueo.
+
+      const {
+        perfil: actorActual,
+      } = await validarSesion(request);
+
+      const {
+        data: destinoActual,
+        error: destinoActualError,
+      } = await supabaseAdmin
+        .from("profiles")
+        .select("id, role, activo")
+        .eq("id", usuarioId)
+        .single();
+
+      if (
+        destinoActualError ||
+        !destinoActual ||
+        !puedeRestablecerPassword(
+          actorActual,
+          destinoActual as PerfilSeguridad
+        )
+      ) {
+        await finalizarOperacion();
+
+        return responder(
+          {
+            error:
+              "Los permisos del usuario cambiaron.",
+          },
+          403
+        );
+      }
+
+      const passwordProvisoria =
+        generarPassword();
+
+      const ahora = new Date();
+
+      const vencimiento = new Date(
+        ahora.getTime() + 24 * 60 * 60 * 1000
+      );
+
+      const {
+        data: credencial,
+        error: credencialError,
+      } = await supabaseAdmin
+        .from("seguridad_credenciales")
+        .update({
+          cambio_obligatorio: true,
+
+          contraseña_provisoria_emitida_en:
+            ahora.toISOString(),
+
+          contraseña_provisoria_vence_en:
+            vencimiento.toISOString(),
+
+          sesiones_invalidas_antes_de:
+            ahora.toISOString(),
+
+          restablecido_por: actor.id,
+
+          actualizado_en:
+            ahora.toISOString(),
+        })
+        .eq("usuario_id", usuarioId)
+        .eq("operacion_id", operacionId)
+        .eq("operacion_en_curso", true)
+        .select("usuario_id")
+        .single();
+
+      if (credencialError || !credencial) {
+        await registrarEvento("fallido");
+
+        return responder(
+          {
+            error:
+              "No se pudo preparar la credencial. La operación quedó bloqueada para revisión.",
+          },
+          500
+        );
+      }
+
+      const {
+        error: passwordError,
+      } =
+        await supabaseAdmin.auth.admin.updateUserById(
+          usuarioId,
+          {
+            password: passwordProvisoria,
+          }
+        );
+
+      if (passwordError) {
+        await registrarEvento("fallido");
+
+        return responder(
+          {
+            error:
+              "No se pudo modificar la contraseña. La cuenta permanece bloqueada para revisión.",
+          },
+          500
+        );
+      }
+
+      // Actualizar la fecha de corte después
+      // de modificar la contraseña.
+
+      const {
+        data: corte,
+        error: corteError,
+      } = await supabaseAdmin
+        .from("seguridad_credenciales")
+        .update({
+          sesiones_invalidas_antes_de:
+            new Date().toISOString(),
+
+          actualizado_en:
+            new Date().toISOString(),
+        })
+        .eq("usuario_id", usuarioId)
+        .eq("operacion_id", operacionId)
+        .eq("operacion_en_curso", true)
+        .select("usuario_id")
+        .single();
+
+      if (corteError || !corte) {
+        await registrarEvento("fallido");
+
+        return responder(
+          {
+            error:
+              "No se pudo completar el control de sesiones. La cuenta permanece bloqueada.",
+          },
+          500
+        );
+      }
+
+      const auditado =
+        await registrarEvento("exitoso");
+
+      if (!auditado) {
+        return responder(
+          {
+            error:
+              "No se pudo registrar la auditoría. La cuenta permanece bloqueada.",
+          },
+          500
+        );
+      }
+
+      const finalizado =
+        await finalizarOperacion();
+
+      if (!finalizado) {
+        return responder(
+          {
+            error:
+              "No se pudo finalizar la operación. Se requiere revisión administrativa.",
+          },
+          500
+        );
+      }
+
+      return responder({
+        ok: true,
         usuario_id: usuarioId,
-        ejecutado_por: actor.id,
-        evento: "restablecimiento",
-        motivo,
-        resultado: "exitoso",
+        password_provisoria: passwordProvisoria,
+        emitida_en: ahora.toISOString(),
+        vence_en: vencimiento.toISOString(),
+        cambio_obligatorio: true,
       });
 
-    if (historialError) {
+    } catch {
+      await registrarEvento("fallido");
+
       return responder(
         {
           error:
-            "No se pudo completar la auditoría. El usuario permanece bloqueado. Reintentá el procedimiento.",
+            "La operación fue interrumpida. Se requiere revisión administrativa.",
         },
         500
       );
     }
-
-    return responder({
-      ok: true,
-      usuario_id: usuarioId,
-      password_provisoria: passwordProvisoria,
-      emitida_en: ahora.toISOString(),
-      vence_en: vencimiento.toISOString(),
-      cambio_obligatorio: true,
-    });
 
   } catch (error) {
     if (error instanceof ErrorSeguridad) {
