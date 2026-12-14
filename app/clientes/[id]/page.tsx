@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useEffect, useState } from "react";
@@ -5,6 +6,12 @@ import { useParams, useRouter } from "next/navigation";
 
 import { Nav } from "@/components/Nav";
 import { createClient } from "@/lib/supabase";
+
+type Rol =
+  | "dueno"
+  | "administrador"
+  | "tecnico"
+  | "consulta";
 
 type Cliente = {
   id: string;
@@ -37,6 +44,9 @@ export default function ClienteDetallePage() {
 
   const id = params.id as string;
 
+  const [miRol, setMiRol] =
+    useState<Rol | null>(null);
+
   const [cliente, setCliente] =
     useState<Cliente | null>(null);
 
@@ -49,128 +59,223 @@ export default function ClienteDetallePage() {
   const [eliminando, setEliminando] =
     useState(false);
 
+  const [accesoDenegado, setAccesoDenegado] =
+    useState(false);
+
   const [error, setError] =
     useState("");
 
   const [mensajeEliminar, setMensajeEliminar] =
     useState("");
 
+  const esSuperadmin = miRol === "dueno";
+
+  const esGestor =
+    miRol === "dueno" ||
+    miRol === "administrador";
+
+  const puedeEditar = esGestor;
+  const puedeEliminar = esSuperadmin;
+  const puedeCrearEstablecimiento = esGestor;
+
   /*
-   * CARGAR CLIENTE Y ESTABLECIMIENTOS
+   * VERIFICACIÓN DE SESIÓN,
+   * PERFIL Y ACCESO AL CLIENTE
    */
 
   useEffect(() => {
+    let cancelado = false;
+
     async function cargarDatos() {
       setCargando(true);
       setError("");
       setMensajeEliminar("");
+      setAccesoDenegado(false);
+      setCliente(null);
+      setEstablecimientos([]);
+      setMiRol(null);
 
       const supabase = createClient();
 
-      /*
-       * CLIENTE
-       */
+      try {
+        const {
+          data: { user },
+          error: userError,
+        } = await supabase.auth.getUser();
 
-      const {
-        data: clienteData,
-        error: clienteError,
-      } = await supabase
-        .from("clients")
-        .select(`
-          id,
-          razon_social,
-          nombre_fantasia,
-          cuit,
-          email,
-          telefono,
-          direccion,
-          localidad,
-          provincia,
-          observaciones,
-          activo
-        `)
-        .eq("id", id)
-        .single();
+        if (cancelado) return;
 
-      if (clienteError) {
-        console.error(
-          "Error al cargar cliente:",
-          clienteError
+        if (userError || !user) {
+          router.replace("/login");
+          return;
+        }
+
+        /*
+         * PERFIL DEL USUARIO
+         */
+
+        const {
+          data: perfil,
+          error: perfilError,
+        } = await supabase
+          .from("profiles")
+          .select("role, activo")
+          .eq("id", user.id)
+          .maybeSingle();
+
+        if (cancelado) return;
+
+        if (
+          perfilError ||
+          !perfil ||
+          !perfil.activo
+        ) {
+          setAccesoDenegado(true);
+          return;
+        }
+
+        const rolesValidos: Rol[] = [
+          "dueno",
+          "administrador",
+          "tecnico",
+          "consulta",
+        ];
+
+        const rolActual = perfil.role as Rol;
+
+        if (!rolesValidos.includes(rolActual)) {
+          setAccesoDenegado(true);
+          return;
+        }
+
+        setMiRol(rolActual);
+
+        /*
+         * CLIENTE
+         *
+         * Supabase debe aplicar las políticas RLS
+         * y devolver únicamente clientes autorizados.
+         */
+
+        const {
+          data: clienteData,
+          error: clienteError,
+        } = await supabase
+          .from("clients")
+          .select(`
+            id,
+            razon_social,
+            nombre_fantasia,
+            cuit,
+            email,
+            telefono,
+            direccion,
+            localidad,
+            provincia,
+            observaciones,
+            activo
+          `)
+          .eq("id", id)
+          .maybeSingle();
+
+        if (cancelado) return;
+
+        if (clienteError) {
+          console.error(
+            "Error al verificar cliente:",
+            clienteError
+          );
+
+          if (clienteError.code === "42501") {
+            setAccesoDenegado(true);
+          } else {
+            setError(
+              "No se pudo verificar el acceso al cliente."
+            );
+          }
+
+          return;
+        }
+
+        if (!clienteData) {
+          setAccesoDenegado(true);
+          return;
+        }
+
+        /*
+         * ESTABLECIMIENTOS AUTORIZADOS
+         */
+
+        const {
+          data: establecimientosData,
+          error: establecimientosError,
+        } = await supabase
+          .from("establishments")
+          .select("id, nombre")
+          .eq("client_id", id)
+          .order("nombre", {
+            ascending: true,
+          });
+
+        if (cancelado) return;
+
+        if (establecimientosError) {
+          console.error(
+            "Error al cargar establecimientos:",
+            establecimientosError
+          );
+
+          setError(
+            "No se pudieron verificar los establecimientos autorizados."
+          );
+
+          return;
+        }
+
+        setCliente(clienteData);
+
+        setEstablecimientos(
+          establecimientosData ?? []
         );
 
-        setError(clienteError.message);
-        setCargando(false);
-        return;
+      } catch (err) {
+        console.error(err);
+
+        if (!cancelado) {
+          setError(
+            "No se pudo completar la verificación de acceso."
+          );
+        }
+
+      } finally {
+        if (!cancelado) {
+          setCargando(false);
+        }
       }
-
-      setCliente(clienteData);
-
-      /*
-       * ESTABLECIMIENTOS
-       */
-
-      const {
-        data: establecimientosData,
-        error: establecimientosError,
-      } = await supabase
-        .from("establishments")
-        .select(`
-          id,
-          nombre
-        `)
-        .eq("client_id", id)
-        .order("nombre", {
-          ascending: true,
-        });
-
-      if (establecimientosError) {
-        console.error(
-          "Error al cargar establecimientos:",
-          establecimientosError
-        );
-
-        setError(
-          `No se pudieron cargar los establecimientos: ${establecimientosError.message}`
-        );
-
-        setCargando(false);
-        return;
-      }
-
-      setEstablecimientos(
-        establecimientosData ?? []
-      );
-
-      setCargando(false);
     }
 
     if (id) {
       cargarDatos();
     }
-  }, [id]);
+
+    return () => {
+      cancelado = true;
+    };
+
+  }, [id, router]);
 
   /*
    * NAVEGACIÓN A MÓDULOS
-   *
-   * Si existe un único establecimiento,
-   * entra directamente.
-   *
-   * Si hay más de uno,
-   * primero muestra el listado.
    */
 
   function navegarModulo(
     modulo: ModuloEstablecimiento
   ) {
-    if (!cliente) {
-      return;
-    }
-
-    if (establecimientos.length === 0) {
-      router.push(
-        `/clientes/${cliente.id}/establecimientos`
-      );
-
+    if (
+      !cliente ||
+      accesoDenegado ||
+      establecimientos.length === 0
+    ) {
       return;
     }
 
@@ -191,133 +296,159 @@ export default function ClienteDetallePage() {
   }
 
   /*
-   * ELIMINAR CLIENTE
+   * ELIMINACIÓN DE CLIENTE
+   *
+   * Exclusiva del Superadministrador.
    */
 
   async function eliminarCliente() {
-    if (!cliente || eliminando) {
+    if (
+      !cliente ||
+      eliminando ||
+      !puedeEliminar ||
+      accesoDenegado
+    ) {
       return;
     }
 
     setMensajeEliminar("");
-    setError("");
+    setEliminando(true);
 
     const supabase = createClient();
 
-    /*
-     * VERIFICAR ESTABLECIMIENTOS ASOCIADOS
-     */
+    try {
+      /*
+       * REVALIDAR PERMISOS
+       */
 
-    const {
-      count: cantidadEstablecimientos,
-      error: errorEstablecimientos,
-    } = await supabase
-      .from("establishments")
-      .select("id", {
-        count: "exact",
-        head: true,
-      })
-      .eq(
-        "client_id",
-        cliente.id
-      );
+      const {
+        data: { user },
+        error: userError,
+      } = await supabase.auth.getUser();
 
-    if (errorEstablecimientos) {
-      console.error(
-        "Error al verificar establecimientos:",
-        errorEstablecimientos
-      );
+      if (userError || !user) {
+        router.replace("/login");
+        return;
+      }
 
-      setMensajeEliminar(
-        `No se pudo verificar si el cliente tiene establecimientos: ${errorEstablecimientos.message}`
-      );
+      const {
+        data: perfil,
+        error: perfilError,
+      } = await supabase
+        .from("profiles")
+        .select("role, activo")
+        .eq("id", user.id)
+        .maybeSingle();
 
-      return;
-    }
+      if (
+        perfilError ||
+        !perfil ||
+        !perfil.activo ||
+        perfil.role !== "dueno"
+      ) {
+        setMensajeEliminar(
+          "No tenés permisos para eliminar clientes."
+        );
 
-    /*
-     * NO ELIMINAR SI TIENE ESTABLECIMIENTOS
-     */
+        return;
+      }
 
-    if (
-      (cantidadEstablecimientos ?? 0) > 0
-    ) {
-      setMensajeEliminar(
-        `No se puede eliminar este cliente porque tiene ${cantidadEstablecimientos} ${
-          cantidadEstablecimientos === 1
-            ? "establecimiento asociado"
-            : "establecimientos asociados"
-        }. Primero deben eliminarse o reasignarse esos establecimientos.`
-      );
+      /*
+       * VERIFICAR ESTABLECIMIENTOS
+       */
 
-      return;
-    }
+      const {
+        count: cantidadEstablecimientos,
+        error: errorEstablecimientos,
+      } = await supabase
+        .from("establishments")
+        .select("id", {
+          count: "exact",
+          head: true,
+        })
+        .eq("client_id", cliente.id);
 
-    /*
-     * CONFIRMACIÓN
-     */
+      if (errorEstablecimientos) {
+        setMensajeEliminar(
+          "No se pudieron verificar los establecimientos asociados."
+        );
 
-    const nombreCliente =
-      cliente.razon_social ||
-      cliente.nombre_fantasia ||
-      "este cliente";
+        return;
+      }
 
-    const confirmar =
-      window.confirm(
+      if ((cantidadEstablecimientos ?? 0) > 0) {
+        setMensajeEliminar(
+          `No se puede eliminar este cliente porque tiene ${cantidadEstablecimientos} ${
+            cantidadEstablecimientos === 1
+              ? "establecimiento asociado"
+              : "establecimientos asociados"
+          }.`
+        );
+
+        return;
+      }
+
+      const nombreCliente =
+        cliente.razon_social ||
+        cliente.nombre_fantasia ||
+        "este cliente";
+
+      const confirmar = window.confirm(
         `¿Seguro que querés eliminar "${nombreCliente}"?\n\nEsta acción no se puede deshacer.`
       );
 
-    if (!confirmar) {
-      return;
-    }
+      if (!confirmar) {
+        return;
+      }
 
-    setEliminando(true);
+      /*
+       * ELIMINACIÓN SUJETA A RLS
+       */
 
-    /*
-     * DELETE
-     */
+      const {
+        data: clienteEliminado,
+        error: errorEliminar,
+      } = await supabase
+        .from("clients")
+        .delete()
+        .eq("id", cliente.id)
+        .select("id");
 
-    const {
-      data: clienteEliminado,
-      error: errorEliminar,
-    } = await supabase
-      .from("clients")
-      .delete()
-      .eq("id", cliente.id)
-      .select("id");
+      if (errorEliminar) {
+        console.error(errorEliminar);
 
-    if (errorEliminar) {
-      console.error(
-        "Error al eliminar cliente:",
-        errorEliminar
-      );
+        setMensajeEliminar(
+          "No se pudo eliminar el cliente. Verificá los permisos y los registros asociados."
+        );
+
+        return;
+      }
+
+      if (!clienteEliminado?.length) {
+        setMensajeEliminar(
+          "La eliminación no fue autorizada o el cliente ya no existe."
+        );
+
+        return;
+      }
+
+      router.replace("/clientes");
+      router.refresh();
+
+    } catch (err) {
+      console.error(err);
 
       setMensajeEliminar(
-        `No se pudo eliminar el cliente: ${errorEliminar.message}`
+        "Ocurrió un error al eliminar el cliente."
       );
 
+    } finally {
       setEliminando(false);
-      return;
     }
-
-    if (
-      !clienteEliminado ||
-      clienteEliminado.length === 0
-    ) {
-      setMensajeEliminar(
-        "Supabase no eliminó el cliente."
-      );
-
-      setEliminando(false);
-      return;
-    }
-
-    router.push("/clientes");
-    router.refresh();
   }
 
   /*
-   * CARGANDO
+   * PANTALLA DE CARGA
    */
 
   if (cargando) {
@@ -328,7 +459,7 @@ export default function ClienteDetallePage() {
         <main className="container">
           <div className="card">
             <p style={{ margin: 0 }}>
-              Cargando cliente...
+              Verificando permisos y cargando cliente...
             </p>
           </div>
         </main>
@@ -337,115 +468,164 @@ export default function ClienteDetallePage() {
   }
 
   /*
-   * ERROR
+   * ACCESO RESTRINGIDO
    */
 
-  if (
-    error &&
-    !cliente
-  ) {
+  if (accesoDenegado) {
     return (
       <>
         <Nav />
 
         <main className="container">
-          <div className="card">
-            <p
+          <h1>Clientes</h1>
+
+          <div
+            className="card"
+            style={{
+              textAlign: "center",
+              padding: "48px 24px",
+            }}
+          >
+            <div
               style={{
-                color: "#dc2626",
-                margin: 0,
+                width: 56,
+                height: 56,
+                borderRadius: 16,
+                background: "#f1f5f9",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                margin: "0 auto 20px",
+                color: "#64748b",
               }}
             >
-              Error al cargar el cliente:{" "}
-              {error}
-            </p>
-          </div>
+              <svg
+                width="28"
+                height="28"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+            </div>
 
-          <button
-            className="btn"
-            type="button"
-            onClick={() =>
-              router.push("/clientes")
-            }
-            style={{
-              marginTop: 20,
-            }}
-          >
-            Volver
-          </button>
+            <h2>Acceso restringido</h2>
+
+            <p
+              style={{
+                color: "#64748b",
+                maxWidth: 500,
+                margin: "12px auto 24px",
+                lineHeight: 1.7,
+              }}
+            >
+              No tenés autorización vigente para
+              acceder a esta ficha o el cliente
+              no se encuentra disponible.
+              Solicitá asistencia al administrador.
+            </p>
+
+            <button
+              className="btn"
+              type="button"
+              onClick={() =>
+                router.replace("/clientes")
+              }
+            >
+              Volver a clientes
+            </button>
+          </div>
         </main>
       </>
     );
   }
 
   /*
-   * CLIENTE NO ENCONTRADO
+   * ERROR DE CARGA
    */
 
-  if (!cliente) {
+  if (error || !cliente) {
     return (
       <>
         <Nav />
 
         <main className="container">
           <div className="card">
-            <p style={{ margin: 0 }}>
-              No se encontró el cliente.
-            </p>
-          </div>
+            <h2>No se pudo cargar el cliente</h2>
 
-          <button
-            className="btn"
-            type="button"
-            onClick={() =>
-              router.push("/clientes")
-            }
-            style={{
-              marginTop: 20,
-            }}
-          >
-            Volver
-          </button>
+            <p style={{ color: "#b91c1c" }}>
+              {error ||
+                "El cliente no está disponible."}
+            </p>
+
+            <div
+              style={{
+                display: "flex",
+                gap: 10,
+                flexWrap: "wrap",
+              }}
+            >
+              <button
+                className="btn"
+                type="button"
+                onClick={() =>
+                  window.location.reload()
+                }
+              >
+                Reintentar
+              </button>
+
+              <button
+                className="btn"
+                type="button"
+                onClick={() =>
+                  router.replace("/clientes")
+                }
+              >
+                Volver
+              </button>
+            </div>
+          </div>
         </main>
       </>
     );
   }
+
+  /*
+   * FICHA DEL CLIENTE
+   */
 
   return (
     <>
       <Nav />
 
       <main className="container">
+
         {/* ENCABEZADO */}
 
         <div
           style={{
             display: "flex",
-            justifyContent:
-              "space-between",
-            alignItems:
-              "flex-start",
+            justifyContent: "space-between",
+            alignItems: "flex-start",
             gap: 16,
             marginBottom: 20,
             flexWrap: "wrap",
           }}
         >
           <div>
-            <h1
-              style={{
-                marginBottom: 6,
-              }}
-            >
+            <h1 style={{ marginBottom: 6 }}>
               {cliente.razon_social ||
                 cliente.nombre_fantasia ||
                 "Cliente"}
             </h1>
 
-            <p
-              style={{
-                margin: 0,
-              }}
-            >
+            <p style={{ margin: 0 }}>
               {cliente.activo
                 ? "Cliente activo"
                 : "Cliente inactivo"}
@@ -470,65 +650,89 @@ export default function ClienteDetallePage() {
               Volver
             </button>
 
-            <button
-              className="btn"
-              type="button"
-              disabled={eliminando}
-              onClick={() =>
-                router.push(
-                  `/clientes/${cliente.id}/editar`
-                )
-              }
-            >
-              Editar
-            </button>
+            {puedeEditar && (
+              <button
+                className="btn"
+                type="button"
+                disabled={eliminando}
+                onClick={() =>
+                  router.push(
+                    `/clientes/${cliente.id}/editar`
+                  )
+                }
+              >
+                Editar
+              </button>
+            )}
 
-            <button
-              className="btn"
-              type="button"
-              disabled={eliminando}
-              onClick={
-                eliminarCliente
-              }
-              style={{
-                backgroundColor:
-                  "#b91c1c",
-              }}
-            >
-              {eliminando
-                ? "Eliminando..."
-                : "Eliminar"}
-            </button>
+            {puedeEliminar && (
+              <button
+                className="btn"
+                type="button"
+                disabled={eliminando}
+                onClick={eliminarCliente}
+                style={{
+                  backgroundColor: "#b91c1c",
+                  color: "#ffffff",
+                }}
+              >
+                {eliminando
+                  ? "Eliminando..."
+                  : "Eliminar"}
+              </button>
+            )}
           </div>
         </div>
 
-        {/* MENSAJE ELIMINACIÓN */}
+        {/* INFORMACIÓN DE PERMISOS */}
+
+        {!esGestor && (
+          <div
+            className="card"
+            style={{
+              marginBottom: 20,
+              background: "#f8fafc",
+            }}
+          >
+            <strong>
+              {miRol === "tecnico"
+                ? "Acceso técnico autorizado"
+                : "Acceso de consulta autorizado"}
+            </strong>
+
+            <p
+              style={{
+                marginBottom: 0,
+                color: "#64748b",
+                fontSize: 13,
+              }}
+            >
+              {miRol === "tecnico"
+                ? "Tu intervención se limita a los establecimientos y registros autorizados. No podés modificar los datos administrativos del cliente."
+                : "Tu acceso es de solo lectura y se limita a la información autorizada."}
+            </p>
+          </div>
+        )}
+
+        {/* MENSAJE DE ELIMINACIÓN */}
 
         {mensajeEliminar && (
           <div
             className="card"
             style={{
               marginBottom: 20,
-              border:
-                "1px solid #dc2626",
-              backgroundColor:
-                "#fef2f2",
+              border: "1px solid #dc2626",
+              backgroundColor: "#fef2f2",
             }}
           >
-            <strong
-              style={{
-                color:
-                  "#991b1b",
-              }}
-            >
+            <strong style={{ color: "#991b1b" }}>
               No se pudo eliminar
             </strong>
 
             <p
               style={{
                 marginBottom: 0,
-                color:
-                  "#b91c1c",
+                color: "#b91c1c",
               }}
             >
               {mensajeEliminar}
@@ -539,9 +743,7 @@ export default function ClienteDetallePage() {
         {/* DATOS GENERALES */}
 
         <div className="card">
-          <h2>
-            Datos generales
-          </h2>
+          <h2>Datos generales</h2>
 
           <div
             style={{
@@ -553,58 +755,42 @@ export default function ClienteDetallePage() {
           >
             <Dato
               titulo="Razón social"
-              valor={
-                cliente.razon_social
-              }
+              valor={cliente.razon_social}
             />
 
             <Dato
               titulo="Nombre de fantasía"
-              valor={
-                cliente.nombre_fantasia
-              }
+              valor={cliente.nombre_fantasia}
             />
 
             <Dato
               titulo="CUIT"
-              valor={
-                cliente.cuit
-              }
+              valor={cliente.cuit}
             />
 
             <Dato
               titulo="Correo electrónico"
-              valor={
-                cliente.email
-              }
+              valor={cliente.email}
             />
 
             <Dato
               titulo="Teléfono"
-              valor={
-                cliente.telefono
-              }
+              valor={cliente.telefono}
             />
 
             <Dato
               titulo="Dirección"
-              valor={
-                cliente.direccion
-              }
+              valor={cliente.direccion}
             />
 
             <Dato
               titulo="Localidad"
-              valor={
-                cliente.localidad
-              }
+              valor={cliente.localidad}
             />
 
             <Dato
               titulo="Provincia"
-              valor={
-                cliente.provincia
-              }
+              valor={cliente.provincia}
             />
           </div>
         </div>
@@ -613,13 +799,9 @@ export default function ClienteDetallePage() {
 
         <div
           className="card"
-          style={{
-            marginTop: 20,
-          }}
+          style={{ marginTop: 20 }}
         >
-          <h2>
-            Observaciones
-          </h2>
+          <h2>Observaciones</h2>
 
           <p>
             {cliente.observaciones ||
@@ -631,17 +813,13 @@ export default function ClienteDetallePage() {
 
         <div
           className="card"
-          style={{
-            marginTop: 20,
-          }}
+          style={{ marginTop: 20 }}
         >
           <div
             style={{
               display: "flex",
-              justifyContent:
-                "space-between",
-              alignItems:
-                "flex-start",
+              justifyContent: "space-between",
+              alignItems: "flex-start",
               gap: 16,
               flexWrap: "wrap",
               marginBottom: 18,
@@ -654,42 +832,42 @@ export default function ClienteDetallePage() {
                   marginBottom: 6,
                 }}
               >
-                Gestión del cliente
+                {esGestor
+                  ? "Gestión del cliente"
+                  : "Módulos autorizados"}
               </h2>
 
               <p
                 style={{
                   margin: 0,
-                  color:
-                    "#6b7280",
+                  color: "#6b7280",
                 }}
               >
-                {establecimientos.length ===
-                0
-                  ? "Este cliente todavía no tiene establecimientos cargados."
-                  : establecimientos.length ===
-                      1
+                {establecimientos.length === 0
+                  ? esGestor
+                    ? "Este cliente todavía no tiene establecimientos cargados."
+                    : "No tenés establecimientos autorizados para este cliente."
+                  : establecimientos.length === 1
                     ? `Establecimiento: ${establecimientos[0].nombre}`
-                    : `${establecimientos.length} establecimientos cargados`}
+                    : `${establecimientos.length} establecimientos ${
+                        esGestor
+                          ? "cargados"
+                          : "autorizados"
+                      }`}
               </p>
             </div>
 
             <div
               style={{
-                padding:
-                  "8px 14px",
-                border:
-                  "1px solid #e5e7eb",
+                padding: "8px 14px",
+                border: "1px solid #e5e7eb",
                 borderRadius: 8,
               }}
             >
               <strong>
-                {
-                  establecimientos.length
-                }
+                {establecimientos.length}
               </strong>{" "}
-              {establecimientos.length ===
-              1
+              {establecimientos.length === 1
                 ? "establecimiento"
                 : "establecimientos"}
             </div>
@@ -702,128 +880,104 @@ export default function ClienteDetallePage() {
               flexWrap: "wrap",
             }}
           >
-            {/* ESTABLECIMIENTOS */}
-
-            <button
-              className="btn"
-              type="button"
-              onClick={() =>
-                router.push(
-                  `/clientes/${cliente.id}/establecimientos`
-                )
-              }
-            >
-              Establecimientos
-            </button>
-
-            {/* VISITAS */}
+            {(esGestor ||
+              establecimientos.length > 0) && (
+              <button
+                className="btn"
+                type="button"
+                onClick={() =>
+                  router.push(
+                    `/clientes/${cliente.id}/establecimientos`
+                  )
+                }
+              >
+                Establecimientos
+              </button>
+            )}
 
             <button
               className="btn"
               type="button"
               disabled={
-                establecimientos.length ===
-                0
+                establecimientos.length === 0
               }
               onClick={() =>
-                navegarModulo(
-                  "visitas"
-                )
+                navegarModulo("visitas")
               }
             >
               Visitas
             </button>
 
-            {/* ACTIVIDADES */}
-
             <button
               className="btn"
               type="button"
               disabled={
-                establecimientos.length ===
-                0
+                establecimientos.length === 0
               }
               onClick={() =>
-                navegarModulo(
-                  "actividades"
-                )
+                navegarModulo("actividades")
               }
             >
               Actividades
             </button>
 
-            {/* DOCUMENTACIÓN */}
-
             <button
               className="btn"
               type="button"
               disabled={
-                establecimientos.length ===
-                0
+                establecimientos.length === 0
               }
               onClick={() =>
-                navegarModulo(
-                  "documentacion"
-                )
+                navegarModulo("documentacion")
               }
             >
               Documentación
             </button>
 
-            {/* RIESGOS */}
-
             <button
               className="btn"
               type="button"
               disabled={
-                establecimientos.length ===
-                0
+                establecimientos.length === 0
               }
               onClick={() =>
-                navegarModulo(
-                  "riesgos"
-                )
+                navegarModulo("riesgos")
               }
             >
               Riesgos
             </button>
           </div>
 
-          {establecimientos.length >
-            1 && (
+          {establecimientos.length > 1 && (
             <p
               style={{
                 marginBottom: 0,
                 marginTop: 14,
-                color:
-                  "#6b7280",
+                color: "#6b7280",
                 fontSize: 14,
               }}
             >
-              Este cliente tiene varios establecimientos. Primero se deberá seleccionar uno.
+              Seleccioná el establecimiento para
+              acceder a sus módulos operativos.
             </p>
           )}
 
-          {establecimientos.length ===
-            0 && (
-            <div
-              style={{
-                marginTop: 16,
-              }}
-            >
-              <button
-                className="btn"
-                type="button"
-                onClick={() =>
-                  router.push(
-                    `/clientes/${cliente.id}/establecimientos/nuevo`
-                  )
-                }
-              >
-                Crear establecimiento
-              </button>
-            </div>
-          )}
+          {establecimientos.length === 0 &&
+            puedeCrearEstablecimiento && (
+              <div style={{ marginTop: 16 }}>
+                <button
+                  className="btn"
+                  type="button"
+                  onClick={() =>
+                    router.push(
+                      `/clientes/${cliente.id}/establecimientos/nuevo`
+                    )
+                  }
+                >
+                  Crear establecimiento
+                </button>
+              </div>
+            )}
         </div>
       </main>
     </>
@@ -839,15 +993,9 @@ function Dato({
 }) {
   return (
     <div>
-      <strong>
-        {titulo}
-      </strong>
+      <strong>{titulo}</strong>
 
-      <p
-        style={{
-          marginTop: 6,
-        }}
-      >
+      <p style={{ marginTop: 6 }}>
         {valor || "-"}
       </p>
     </div>
