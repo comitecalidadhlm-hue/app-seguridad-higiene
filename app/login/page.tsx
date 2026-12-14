@@ -1,12 +1,14 @@
 "use client";
 
-import {
-  FormEvent,
-  useState,
-} from "react";
-
+import { FormEvent, useState } from "react";
 import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase";
+
+type Credencial = {
+  cambio_obligatorio: boolean;
+  contraseña_provisoria_vence_en: string | null;
+  operacion_en_curso: boolean;
+};
 
 export default function LoginPage() {
   const router = useRouter();
@@ -59,19 +61,14 @@ export default function LoginPage() {
         );
       }
 
-      // Consultar las credenciales antes
-      // de acceder a los módulos operativos.
+      // Consultar el estado de las credenciales.
 
       const {
-        data: credencial,
+        data: credencialData,
         error: credencialError,
       } = await supabase
         .from("seguridad_credenciales")
-        .select(`
-          cambio_obligatorio,
-          contraseña_provisoria_vence_en,
-          operacion_en_curso
-        `)
+        .select("*")
         .eq("usuario_id", data.user.id)
         .maybeSingle();
 
@@ -81,8 +78,10 @@ export default function LoginPage() {
         );
       }
 
-      // Bloquear operaciones interrumpidas
-      // o todavía en ejecución.
+      const credencial =
+        credencialData as Credencial | null;
+
+      // Controlar operaciones de seguridad.
 
       if (credencial?.operacion_en_curso) {
         throw new Error(
@@ -90,8 +89,7 @@ export default function LoginPage() {
         );
       }
 
-      // Verificar si existe un cambio
-      // obligatorio de contraseña.
+      // Controlar el cambio obligatorio.
 
       if (credencial?.cambio_obligatorio) {
         const fecha =
@@ -116,8 +114,7 @@ export default function LoginPage() {
         return;
       }
 
-      // Verificar la habilitación efectiva
-      // de la sesión en Supabase.
+      // Verificar la habilitación de la sesión.
 
       const {
         data: habilitado,
