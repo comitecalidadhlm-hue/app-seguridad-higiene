@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useEffect, useState } from "react";
@@ -6,6 +7,12 @@ import { useParams, useRouter } from "next/navigation";
 
 import { Nav } from "@/components/Nav";
 import { createClient } from "@/lib/supabase";
+
+type Rol =
+  | "dueno"
+  | "administrador"
+  | "tecnico"
+  | "consulta";
 
 type Establecimiento = {
   id: string;
@@ -21,6 +28,12 @@ type Establecimiento = {
   activo: boolean;
 };
 
+type EstadoCarga =
+  | "cargando"
+  | "autorizado"
+  | "restringido"
+  | "error";
+
 export default function EstablecimientoPage() {
   const params = useParams();
   const router = useRouter();
@@ -32,69 +45,183 @@ export default function EstablecimientoPage() {
   const [establecimiento, setEstablecimiento] =
     useState<Establecimiento | null>(null);
 
-  const [cargando, setCargando] =
-    useState(true);
+  const [miRol, setMiRol] =
+    useState<Rol | null>(null);
 
-  const [error, setError] =
+  const [estado, setEstado] =
+    useState<EstadoCarga>("cargando");
+
+  const [recarga, setRecarga] =
+    useState(0);
+
+  const [rutaValidada, setRutaValidada] =
     useState("");
 
+  const rutaActual =
+    `${clientId}/${establecimientoId}`;
+
   useEffect(() => {
+    let vigente = true;
+
     async function cargarEstablecimiento() {
-      setCargando(true);
-      setError("");
+      setEstado("cargando");
+      setEstablecimiento(null);
+      setMiRol(null);
+      setRutaValidada("");
 
       const supabase = createClient();
 
-      const {
-        data,
-        error,
-      } = await supabase
-        .from("establishments")
-        .select(`
-          id,
-          client_id,
-          nombre,
-          actividad,
-          direccion,
-          localidad,
-          provincia,
-          cantidad_trabajadores,
-          superficie_m2,
-          observaciones,
-          activo
-        `)
-        .eq("id", establecimientoId)
-        .eq("client_id", clientId)
-        .single();
+      try {
+        // 1. VERIFICAR SESIÓN
 
-      if (error) {
+        const {
+          data: { user },
+          error: userError,
+        } = await supabase.auth.getUser();
+
+        if (!vigente) return;
+
+        if (userError || !user) {
+          router.replace("/login");
+          return;
+        }
+
+        // 2. VERIFICAR PERFIL Y ROL
+
+        const {
+          data: perfil,
+          error: perfilError,
+        } = await supabase
+          .from("profiles")
+          .select("role, activo")
+          .eq("id", user.id)
+          .maybeSingle();
+
+        if (!vigente) return;
+
+        if (perfilError) {
+          console.error(
+            "Error al verificar perfil:",
+            perfilError
+          );
+
+          setEstado("error");
+          return;
+        }
+
+        if (!perfil || perfil.activo !== true) {
+          setEstado("restringido");
+          return;
+        }
+
+        const rolActual = perfil.role as Rol;
+
+        const rolesValidos: Rol[] = [
+          "dueno",
+          "administrador",
+          "tecnico",
+          "consulta",
+        ];
+
+        if (!rolesValidos.includes(rolActual)) {
+          setEstado("restringido");
+          return;
+        }
+
+        // 3. CONSULTAR ESTABLECIMIENTO
+        // Supabase aplica las políticas RLS.
+        // No se utiliza una clave de servicio.
+
+        const {
+          data,
+          error: establecimientoError,
+        } = await supabase
+          .from("establishments")
+          .select(`
+            id,
+            client_id,
+            nombre,
+            actividad,
+            direccion,
+            localidad,
+            provincia,
+            cantidad_trabajadores,
+            superficie_m2,
+            observaciones,
+            activo
+          `)
+          .eq("id", establecimientoId)
+          .eq("client_id", clientId)
+          .maybeSingle();
+
+        if (!vigente) return;
+
+        if (establecimientoError) {
+          console.error(
+            "Error al consultar establecimiento:",
+            establecimientoError
+          );
+
+          setEstado(
+            establecimientoError.code === "42501"
+              ? "restringido"
+              : "error"
+          );
+
+          return;
+        }
+
+        // Si RLS no permite visualizar el registro,
+        // la consulta no devuelve el establecimiento.
+
+        if (!data) {
+          setEstado("restringido");
+          return;
+        }
+
+        // 4. HABILITAR FICHA
+
+        setMiRol(rolActual);
+        setEstablecimiento(data as Establecimiento);
+        setRutaValidada(
+          `${clientId}/${establecimientoId}`
+        );
+        setEstado("autorizado");
+
+      } catch (error) {
+        if (!vigente) return;
+
         console.error(
-          "Error al cargar establecimiento:",
+          "Error al verificar establecimiento:",
           error
         );
 
-        setError(
-          `No se pudo cargar el establecimiento: ${error.message}`
-        );
-
-        setCargando(false);
-        return;
+        setEstado("error");
       }
-
-      setEstablecimiento(data);
-      setCargando(false);
     }
 
-    if (
-      clientId &&
-      establecimientoId
-    ) {
+    if (clientId && establecimientoId) {
       cargarEstablecimiento();
     }
+
+    return () => {
+      vigente = false;
+    };
+
   }, [
     clientId,
     establecimientoId,
+    router,
+    recarga,
   ]);
+
+  // PERMISOS DE INTERFAZ
+
+  const esGestor =
+    miRol === "dueno" ||
+    miRol === "administrador";
+
+  const puedeEditar = esGestor;
 
   function volver() {
     router.push(
@@ -102,15 +229,26 @@ export default function EstablecimientoPage() {
     );
   }
 
-  if (cargando) {
+  // ESTADO DE CARGA
+
+  if (
+    estado === "cargando" ||
+    (
+      estado === "autorizado" &&
+      rutaValidada !== rutaActual
+    )
+  ) {
     return (
       <>
         <Nav />
 
         <main className="container">
+          <h1>Establecimientos</h1>
+
           <div className="card">
-            <p>
-              Cargando establecimiento...
+            <p style={{ margin: 0 }}>
+              Verificando permisos y cargando
+              establecimiento...
             </p>
           </div>
         </main>
@@ -118,33 +256,113 @@ export default function EstablecimientoPage() {
     );
   }
 
-  if (!establecimiento) {
+  // ERROR DE CONSULTA
+
+  if (estado === "error") {
     return (
       <>
         <Nav />
 
         <main className="container">
-          <div className="card">
-            <p
-              style={{
-                color: "#dc2626",
-              }}
-            >
-              {error ||
-                "No se encontró el establecimiento."}
-            </p>
-          </div>
+          <h1>Establecimientos</h1>
 
-          <button
-            type="button"
-            className="btn"
-            onClick={volver}
-            style={{
-              marginTop: 20,
-            }}
+          <div
+            className="card"
+            style={mensajeStyle}
           >
-            Volver
-          </button>
+            <h2>
+              No se pudo completar la consulta
+            </h2>
+
+            <p style={descripcionStyle}>
+              Ocurrió un problema al verificar
+              los permisos o consultar el
+              establecimiento.
+            </p>
+
+            <div style={accionesCentradasStyle}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() =>
+                  setRecarga((valor) => valor + 1)
+                }
+              >
+                Reintentar
+              </button>
+
+              <button
+                type="button"
+                className="btn"
+                onClick={volver}
+              >
+                Volver
+              </button>
+            </div>
+          </div>
+        </main>
+      </>
+    );
+  }
+
+  // ACCESO RESTRINGIDO
+
+  if (
+    estado === "restringido" ||
+    !establecimiento
+  ) {
+    return (
+      <>
+        <Nav />
+
+        <main className="container">
+          <h1>Establecimientos</h1>
+
+          <div
+            className="card"
+            style={mensajeStyle}
+          >
+            <div style={iconoSeguridadStyle}>
+              <svg
+                width="28"
+                height="28"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M12 22s8-4 8-11V5l-8-3-8 3v6c0 7 8 11 8 11z" />
+                <path d="m9 12 2 2 4-4" />
+              </svg>
+            </div>
+
+            <h2 style={{ marginBottom: 12 }}>
+              Acceso restringido
+            </h2>
+
+            <p style={descripcionStyle}>
+              No tenés autorización vigente para
+              acceder a este establecimiento o
+              el registro no se encuentra
+              disponible.
+            </p>
+
+            <p style={descripcionStyle}>
+              Solicitá asistencia al administrador.
+            </p>
+
+            <button
+              type="button"
+              className="btn"
+              onClick={volver}
+              style={{ marginTop: 20 }}
+            >
+              Volver a establecimientos
+            </button>
+          </div>
         </main>
       </>
     );
@@ -158,6 +376,7 @@ export default function EstablecimientoPage() {
       <Nav />
 
       <main className="container">
+
         {/* ENCABEZADO */}
 
         <div
@@ -171,23 +390,29 @@ export default function EstablecimientoPage() {
           }}
         >
           <div>
-            <h1
-              style={{
-                marginBottom: 6,
-              }}
-            >
+            <h1 style={{ marginBottom: 6 }}>
               {establecimiento.nombre}
             </h1>
 
-            <p
-              style={{
-                margin: 0,
-              }}
-            >
+            <p style={{ margin: 0 }}>
               {establecimiento.activo
                 ? "Establecimiento activo"
                 : "Establecimiento inactivo"}
             </p>
+
+            {!esGestor && (
+              <p
+                style={{
+                  color: "#64748b",
+                  fontSize: 12,
+                  marginTop: 8,
+                  marginBottom: 0,
+                }}
+              >
+                Acceso mediante autorización
+                administrativa.
+              </p>
+            )}
           </div>
 
           <div
@@ -205,12 +430,14 @@ export default function EstablecimientoPage() {
               Volver
             </button>
 
-            <Link
-              className="btn"
-              href={`${baseUrl}/editar`}
-            >
-              Editar
-            </Link>
+            {puedeEditar && (
+              <Link
+                className="btn"
+                href={`${baseUrl}/editar`}
+              >
+                Editar
+              </Link>
+            )}
           </div>
         </div>
 
@@ -218,9 +445,7 @@ export default function EstablecimientoPage() {
 
         <div
           className="card"
-          style={{
-            marginBottom: 20,
-          }}
+          style={{ marginBottom: 20 }}
         >
           <h2
             style={{
@@ -234,48 +459,36 @@ export default function EstablecimientoPage() {
           <div style={datosGridStyle}>
             <Dato
               titulo="Nombre"
-              valor={
-                establecimiento.nombre
-              }
+              valor={establecimiento.nombre}
             />
 
             <Dato
               titulo="Actividad"
-              valor={
-                establecimiento.actividad
-              }
+              valor={establecimiento.actividad}
             />
 
             <Dato
               titulo="Dirección"
-              valor={
-                establecimiento.direccion
-              }
+              valor={establecimiento.direccion}
             />
 
             <Dato
               titulo="Localidad"
-              valor={
-                establecimiento.localidad
-              }
+              valor={establecimiento.localidad}
             />
 
             <Dato
               titulo="Provincia"
-              valor={
-                establecimiento.provincia
-              }
+              valor={establecimiento.provincia}
             />
 
             <Dato
               titulo="Cantidad de trabajadores"
               valor={
-                establecimiento
-                  .cantidad_trabajadores !==
-                null
+                establecimiento.cantidad_trabajadores
+                  !== null
                   ? String(
-                      establecimiento
-                        .cantidad_trabajadores
+                      establecimiento.cantidad_trabajadores
                     )
                   : null
               }
@@ -284,9 +497,7 @@ export default function EstablecimientoPage() {
             <Dato
               titulo="Superficie"
               valor={
-                establecimiento
-                  .superficie_m2 !==
-                null
+                establecimiento.superficie_m2 !== null
                   ? `${establecimiento.superficie_m2} m²`
                   : null
               }
@@ -298,9 +509,7 @@ export default function EstablecimientoPage() {
 
         <div
           className="card"
-          style={{
-            marginBottom: 20,
-          }}
+          style={{ marginBottom: 20 }}
         >
           <h2
             style={{
@@ -328,11 +537,26 @@ export default function EstablecimientoPage() {
           <h2
             style={{
               marginTop: 0,
-              marginBottom: 20,
+              marginBottom: 10,
             }}
           >
             Gestión del establecimiento
           </h2>
+
+          <p
+            style={{
+              color: "#64748b",
+              fontSize: 13,
+              marginTop: 0,
+              marginBottom: 20,
+            }}
+          >
+            {esGestor
+              ? "Administración y seguimiento operativo."
+              : miRol === "tecnico"
+              ? "Intervención técnica según los permisos vigentes."
+              : "Consulta de información según los permisos vigentes."}
+          </p>
 
           <div
             style={{
@@ -391,9 +615,7 @@ function Dato({
 }) {
   return (
     <div>
-      <strong>
-        {titulo}
-      </strong>
+      <strong>{titulo}</strong>
 
       <p
         style={{
@@ -412,4 +634,37 @@ const datosGridStyle = {
   gridTemplateColumns:
     "repeat(auto-fit, minmax(220px, 1fr))",
   gap: 20,
+};
+
+const mensajeStyle = {
+  textAlign: "center" as const,
+  padding: "40px 24px",
+};
+
+const descripcionStyle = {
+  color: "#64748b",
+  fontSize: 14,
+  lineHeight: 1.7,
+  maxWidth: 480,
+  margin: "8px auto",
+};
+
+const iconoSeguridadStyle = {
+  width: 52,
+  height: 52,
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "center",
+  background: "#f1f5f9",
+  color: "#64748b",
+  borderRadius: 14,
+  margin: "0 auto 16px",
+};
+
+const accionesCentradasStyle = {
+  display: "flex",
+  justifyContent: "center",
+  gap: 10,
+  flexWrap: "wrap" as const,
+  marginTop: 20,
 };
