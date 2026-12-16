@@ -29,6 +29,13 @@ type Perfil = {
   nombre: string | null;
   apellido: string | null;
   role: UserRole;
+  activo: boolean;
+};
+
+type Credencial = {
+  cambio_obligatorio: boolean;
+  contraseña_provisoria_vence_en: string | null;
+  operacion_en_curso: boolean;
 };
 
 export function Nav() {
@@ -36,6 +43,10 @@ export function Nav() {
   const pathname = usePathname();
 
   const identidad = useIdentidad();
+
+  const [supabase] = useState(
+    () => createClient()
+  );
 
   const [logoError, setLogoError] =
     useState(false);
@@ -49,27 +60,163 @@ export function Nav() {
   const [cargandoPerfil, setCargandoPerfil] =
     useState(true);
 
+  const [rutaValidada, setRutaValidada] =
+    useState<string | null>(null);
+
+  const [mensajeSeguridad, setMensajeSeguridad] =
+    useState("");
+
   useEffect(() => {
     setLogoError(false);
   }, [identidad.logo_url]);
 
   useEffect(() => {
     let activo = true;
+    let revision = 0;
 
-    async function cargarPerfil() {
+    async function verificarSesion() {
+      const revisionActual = ++revision;
+
+      function vigente() {
+        return (
+          activo &&
+          revisionActual === revision
+        );
+      }
+
+      setRutaValidada(null);
+      setCargandoPerfil(true);
+      setMensajeSeguridad("");
+
+      async function bloquearSesion(
+        mensaje: string
+      ) {
+        if (!vigente()) return;
+
+        setPerfil(null);
+        setRutaValidada(null);
+        setMensajeSeguridad(mensaje);
+
+        try {
+          await supabase.auth.signOut({
+            scope: "local",
+          });
+        } catch (error) {
+          console.error(
+            "Error al invalidar sesión:",
+            error
+          );
+        }
+
+        if (vigente()) {
+          router.replace("/login");
+          router.refresh();
+        }
+      }
+
       try {
-        const supabase = createClient();
+        // 1. Verificar usuario autenticado.
 
         const {
           data: { user },
           error: userError,
         } = await supabase.auth.getUser();
 
-        if (!activo) return;
+        if (!vigente()) return;
 
         if (userError || !user) {
+          await bloquearSesion(
+            "La sesión no está disponible."
+          );
           return;
         }
+
+        // 2. Verificar estado de credenciales.
+
+        const {
+          data: credencialData,
+          error: credencialError,
+        } = await supabase
+          .from("seguridad_credenciales")
+          .select("*")
+          .eq("usuario_id", user.id)
+          .maybeSingle();
+
+        if (!vigente()) return;
+
+        if (credencialError) {
+          await bloquearSesion(
+            "No se pudo verificar la seguridad de la cuenta."
+          );
+          return;
+        }
+
+        const credencial =
+          credencialData as Credencial | null;
+
+        // 3. Controlar operaciones pendientes.
+
+        if (credencial?.operacion_en_curso) {
+          await bloquearSesion(
+            "Existe una operación de seguridad pendiente."
+          );
+          return;
+        }
+
+        // 4. Controlar cambio obligatorio.
+
+        if (credencial?.cambio_obligatorio) {
+          setPerfil(null);
+
+          const fecha =
+            credencial.contraseña_provisoria_vence_en;
+
+          const vencimiento = fecha
+            ? new Date(fecha).getTime()
+            : NaN;
+
+          if (
+            !Number.isFinite(vencimiento) ||
+            vencimiento <= Date.now()
+          ) {
+            await bloquearSesion(
+              "La contraseña provisoria venció."
+            );
+            return;
+          }
+
+          setMensajeSeguridad(
+            "Debés actualizar tu contraseña."
+          );
+
+          router.replace("/cambiar-password");
+          router.refresh();
+
+          return;
+        }
+
+        // 5. Verificar habilitación en Supabase.
+
+        const {
+          data: habilitado,
+          error: habilitacionError,
+        } = await supabase.rpc(
+          "credenciales_habilitadas"
+        );
+
+        if (!vigente()) return;
+
+        if (
+          habilitacionError ||
+          habilitado !== true
+        ) {
+          await bloquearSesion(
+            "La sesión ya no está habilitada."
+          );
+          return;
+        }
+
+        // 6. Recuperar perfil autorizado.
 
         const {
           data: perfilData,
@@ -79,41 +226,115 @@ export function Nav() {
           .select(`
             nombre,
             apellido,
-            role
+            role,
+            activo
           `)
           .eq("id", user.id)
           .single();
 
-        if (!activo) return;
+        if (!vigente()) return;
 
-        if (perfilError || !perfilData) {
-          console.error(
-            "Error al cargar perfil:",
-            perfilError
+        if (
+          perfilError ||
+          !perfilData ||
+          perfilData.activo !== true
+        ) {
+          await bloquearSesion(
+            "El perfil no está habilitado."
           );
           return;
         }
+
+        const rolesValidos: UserRole[] = [
+          "dueno",
+          "administrador",
+          "tecnico",
+          "consulta",
+        ];
+
+        if (
+          !rolesValidos.includes(
+            perfilData.role as UserRole
+          )
+        ) {
+          await bloquearSesion(
+            "El rol del usuario no es válido."
+          );
+          return;
+        }
+
+        // 7. Habilitar navegación.
 
         setPerfil({
           nombre: perfilData.nombre ?? null,
           apellido: perfilData.apellido ?? null,
           role: perfilData.role as UserRole,
+          activo: true,
         });
+
+        setRutaValidada(pathname);
+
       } catch (error) {
-        console.error(error);
+        console.error(
+          "Error al verificar sesión:",
+          error
+        );
+
+        if (vigente()) {
+          await bloquearSesion(
+            "No se pudo validar la sesión."
+          );
+        }
+
       } finally {
-        if (activo) {
+        if (vigente()) {
           setCargandoPerfil(false);
         }
       }
     }
 
-    void cargarPerfil();
+    void verificarSesion();
+
+    // Revalidar al regresar a la aplicación.
+
+    function verificarVisibilidad() {
+      if (
+        document.visibilityState === "visible"
+      ) {
+        void verificarSesion();
+      }
+    }
+
+    function verificarFoco() {
+      void verificarSesion();
+    }
+
+    document.addEventListener(
+      "visibilitychange",
+      verificarVisibilidad
+    );
+
+    window.addEventListener(
+      "focus",
+      verificarFoco
+    );
 
     return () => {
       activo = false;
+      revision++;
+
+      document.removeEventListener(
+        "visibilitychange",
+        verificarVisibilidad
+      );
+
+      window.removeEventListener(
+        "focus",
+        verificarFoco
+      );
     };
-  }, []);
+
+  }, [pathname, router, supabase]);
 
   async function cerrarSesion() {
     if (cerrandoSesion) return;
@@ -121,12 +342,13 @@ export function Nav() {
     setCerrandoSesion(true);
 
     try {
-      const supabase = createClient();
-
       const { error } =
         await supabase.auth.signOut();
 
       if (error) throw error;
+
+      setRutaValidada(null);
+      setPerfil(null);
 
       router.replace("/login");
       router.refresh();
@@ -144,6 +366,12 @@ export function Nav() {
       setCerrandoSesion(false);
     }
   }
+
+  const accesoHabilitado =
+    rutaValidada === pathname &&
+    !cargandoPerfil &&
+    perfil !== null &&
+    !cerrandoSesion;
 
   const rol = perfil?.role ?? null;
 
@@ -232,45 +460,63 @@ export function Nav() {
       <nav
         className="sidebar-menu"
         aria-label="Menú principal"
+        aria-busy={cargandoPerfil}
       >
 
-        <NavItem
-          href="/dashboard"
-          pathname={pathname}
-          icon="⌂"
-        >
-          Inicio
-        </NavItem>
+        {accesoHabilitado ? (
+          <>
 
-        <NavItem
-          href="/clientes"
-          pathname={pathname}
-          icon="▦"
-        >
-          Clientes
-        </NavItem>
-
-        {!cargandoPerfil &&
-          puedeGestionarUsuarios && (
             <NavItem
-              href="/usuarios"
+              href="/dashboard"
               pathname={pathname}
-              icon="♙"
+              icon="⌂"
             >
-              Usuarios
+              Inicio
             </NavItem>
-          )}
 
-        {!cargandoPerfil &&
-          puedeVerConfiguracion && (
             <NavItem
-              href="/configuracion"
+              href="/clientes"
               pathname={pathname}
-              icon="⚙"
+              icon="▦"
             >
-              Configuración
+              Clientes
             </NavItem>
-          )}
+
+            {puedeGestionarUsuarios && (
+              <NavItem
+                href="/usuarios"
+                pathname={pathname}
+                icon="♙"
+              >
+                Usuarios
+              </NavItem>
+            )}
+
+            {puedeVerConfiguracion && (
+              <NavItem
+                href="/configuracion"
+                pathname={pathname}
+                icon="⚙"
+              >
+                Configuración
+              </NavItem>
+            )}
+
+          </>
+        ) : (
+          <div
+            role="status"
+            style={{
+              padding: "14px 12px",
+              fontSize: 12,
+              lineHeight: 1.6,
+              opacity: 0.8,
+            }}
+          >
+            {mensajeSeguridad ||
+              "Verificando sesión..."}
+          </div>
+        )}
 
       </nav>
 
@@ -281,18 +527,20 @@ export function Nav() {
       <div className="sidebar-user">
 
         <div className="sidebar-avatar">
-          {iniciales}
+          {accesoHabilitado
+            ? iniciales
+            : "SH"}
         </div>
 
         <div className="sidebar-user-data">
 
           <strong>
-            {cargandoPerfil
-              ? "Cargando..."
-              : nombreCompleto || "Usuario"}
+            {accesoHabilitado
+              ? nombreCompleto || "Usuario"
+              : "Verificando acceso..."}
           </strong>
 
-          {!cargandoPerfil && rol && (
+          {accesoHabilitado && rol && (
             <span>
               {nombreRol(rol)}
             </span>
@@ -301,6 +549,31 @@ export function Nav() {
         </div>
 
       </div>
+
+      {/* CAMBIO VOLUNTARIO DE CONTRASEÑA */}
+
+      {accesoHabilitado && (
+        <Link
+          href="/cambiar-password"
+          className="sidebar-item"
+          title="Cambiar mi contraseña"
+          style={{
+            fontSize: 12,
+            marginBottom: 6,
+          }}
+        >
+          <span
+            className="sidebar-item-icon"
+            aria-hidden="true"
+          >
+            🔑
+          </span>
+
+          <span>
+            Cambiar contraseña
+          </span>
+        </Link>
+      )}
 
       {/* CERRAR SESIÓN */}
 
