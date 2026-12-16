@@ -10,6 +10,10 @@ import {
   ErrorSeguridad,
 } from "@/lib/seguridad-servidor";
 
+import {
+  verificarHuellaProvisoria,
+} from "@/lib/credenciales-crypto";
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -26,7 +30,9 @@ function responder(
   });
 }
 
-export async function POST(request: NextRequest) {
+export async function POST(
+  request: NextRequest
+) {
   try {
     const {
       usuario,
@@ -35,8 +41,11 @@ export async function POST(request: NextRequest) {
       supabaseAdmin,
     } = await validarSesion(request, true);
 
+    // 1. Verificar habilitación.
+
     if (
-      process.env.RESTABLECIMIENTO_PASSWORD_HABILITADO
+      process.env
+        .RESTABLECIMIENTO_PASSWORD_HABILITADO
         !== "true"
     ) {
       return responder(
@@ -48,7 +57,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = await request.json().catch(() => null);
+    // 2. Validar solicitud.
+
+    const body = await request
+      .json()
+      .catch(() => null);
 
     if (!body || typeof body !== "object") {
       return responder(
@@ -78,7 +91,8 @@ export async function POST(request: NextRequest) {
     ) {
       return responder(
         {
-          error: "Ingresá tu contraseña actual.",
+          error:
+            "Ingresá tu contraseña actual.",
         },
         400
       );
@@ -86,12 +100,16 @@ export async function POST(request: NextRequest) {
 
     if (
       passwordNueva.length < 12 ||
-      passwordNueva.length > 64
+      passwordNueva.length > 64 ||
+      Buffer.byteLength(
+        passwordNueva,
+        "utf8"
+      ) > 72
     ) {
       return responder(
         {
           error:
-            "La nueva contraseña debe tener entre 12 y 64 caracteres.",
+            "La nueva contraseña debe tener entre 12 y 64 caracteres y no superar los 72 bytes.",
         },
         400
       );
@@ -115,7 +133,8 @@ export async function POST(request: NextRequest) {
     if (passwordNueva !== confirmacion) {
       return responder(
         {
-          error: "Las contraseñas no coinciden.",
+          error:
+            "Las contraseñas no coinciden.",
         },
         400
       );
@@ -143,6 +162,8 @@ export async function POST(request: NextRequest) {
     const cambioObligatorio =
       credenciales?.cambio_obligatorio === true;
 
+    // 3. Adquirir bloqueo exclusivo.
+
     const operacionId = randomUUID();
 
     const {
@@ -156,7 +177,10 @@ export async function POST(request: NextRequest) {
       }
     );
 
-    if (bloqueoError || bloqueo !== true) {
+    if (
+      bloqueoError ||
+      bloqueo !== true
+    ) {
       return responder(
         {
           error:
@@ -180,28 +204,62 @@ export async function POST(request: NextRequest) {
     }
 
     async function registrarEvento(
-      resultado: "exitoso" | "fallido"
+      resultado: "exitoso" | "fallido",
+      revocacion = false
     ) {
       const { error } = await supabaseAdmin
         .from("historial_credenciales")
         .insert({
           usuario_id: usuario.id,
+
           ejecutado_por: usuario.id,
-          evento: cambioObligatorio
-            ? "cambio_obligatorio"
-            : "cambio_voluntario",
-          motivo: cambioObligatorio
-            ? "Sustitución de contraseña provisoria"
-            : "Cambio voluntario de contraseña",
+
+          evento: revocacion
+            ? "revocacion_sesiones"
+            : cambioObligatorio
+              ? "cambio_obligatorio"
+              : "cambio_voluntario",
+
+          motivo: revocacion
+            ? "Revocación por cambio de contraseña"
+            : cambioObligatorio
+              ? "Sustitución de contraseña provisoria"
+              : "Cambio voluntario de contraseña",
+
           resultado,
         });
 
       return !error;
     }
 
+    async function rechazarYLiberar(
+      mensaje: string,
+      status: number
+    ) {
+      const auditado =
+        await registrarEvento("fallido");
+
+      const liberado =
+        await finalizarOperacion();
+
+      if (!auditado || !liberado) {
+        return responder(
+          {
+            error:
+              "No se pudo completar el control de seguridad. Se requiere revisión administrativa.",
+          },
+          500
+        );
+      }
+
+      return responder(
+        { error: mensaje },
+        status
+      );
+    }
+
     try {
-      // Revalidar el estado después de adquirir
-      // el bloqueo de la operación.
+      // 4. Revalidar estado de seguridad.
 
       const {
         data: estadoActual,
@@ -215,6 +273,8 @@ export async function POST(request: NextRequest) {
         .single();
 
       if (estadoError || !estadoActual) {
+        await registrarEvento("fallido");
+
         return responder(
           {
             error:
@@ -227,95 +287,168 @@ export async function POST(request: NextRequest) {
       if (
         estadoActual.cambio_obligatorio !==
           cambioObligatorio ||
+
         (
-          estadoActual.contraseña_provisoria_emitida_en
+          estadoActual
+            .contraseña_provisoria_emitida_en
             ?? null
         ) !== (
-          credenciales?.contraseña_provisoria_emitida_en
+          credenciales
+            ?.contraseña_provisoria_emitida_en
             ?? null
         ) ||
+
         (
-          estadoActual.sesiones_invalidas_antes_de
+          estadoActual
+            .contraseña_provisoria_vence_en
             ?? null
         ) !== (
-          credenciales?.sesiones_invalidas_antes_de
+          credenciales
+            ?.contraseña_provisoria_vence_en
+            ?? null
+        ) ||
+
+        (
+          estadoActual
+            .sesiones_invalidas_antes_de
+            ?? null
+        ) !== (
+          credenciales
+            ?.sesiones_invalidas_antes_de
             ?? null
         )
       ) {
-        await finalizarOperacion();
-
-        return responder(
-          {
-            error:
-              "El estado de tus credenciales cambió. Ingresá nuevamente.",
-          },
+        return await rechazarYLiberar(
+          "El estado de tus credenciales cambió. Ingresá nuevamente.",
           409
         );
       }
 
+      let operacionEmision:
+        string | null = null;
+
+      // 5. Verificación criptográfica
+      // de la contraseña provisoria.
+
       if (cambioObligatorio) {
+        const emitida = new Date(
+          estadoActual
+            .contraseña_provisoria_emitida_en
+        ).getTime();
+
         const vencimiento = new Date(
           estadoActual
             .contraseña_provisoria_vence_en
         ).getTime();
 
         if (
+          !Number.isFinite(emitida) ||
           !Number.isFinite(vencimiento) ||
-          vencimiento <= Date.now()
+          vencimiento <= Date.now() ||
+          vencimiento <= emitida
         ) {
-          await finalizarOperacion();
-
-          return responder(
-            {
-              error:
-                "La contraseña provisoria venció. Solicitá una nueva.",
-            },
+          return await rechazarYLiberar(
+            "La contraseña provisoria venció o no está disponible. Solicitá una nueva.",
             403
           );
         }
+
+        const {
+          data: secreto,
+          error: secretoError,
+        } = await supabaseAdmin
+          .from("secretos_credenciales")
+          .select(`
+            usuario_id,
+            huella_provisoria,
+            emitida_en,
+            vence_en,
+            operacion_id
+          `)
+          .eq("usuario_id", usuario.id)
+          .maybeSingle();
+
+        if (secretoError || !secreto) {
+          return await rechazarYLiberar(
+            "No se pudo verificar la credencial provisoria. Contactá al administrador.",
+            403
+          );
+        }
+
+        const emisionSecreto = new Date(
+          secreto.emitida_en
+        ).getTime();
+
+        const vencimientoSecreto = new Date(
+          secreto.vence_en
+        ).getTime();
+
+        if (
+          !Number.isFinite(emisionSecreto) ||
+          !Number.isFinite(vencimientoSecreto) ||
+          emisionSecreto !== emitida ||
+          vencimientoSecreto !== vencimiento ||
+          vencimientoSecreto <= Date.now()
+        ) {
+          return await rechazarYLiberar(
+            "La credencial provisoria no está vigente. Solicitá una nueva.",
+            403
+          );
+        }
+
+        let huellaValida = false;
+
+        try {
+          huellaValida =
+            verificarHuellaProvisoria(
+              usuario.id,
+              secreto.operacion_id,
+              passwordActual,
+              secreto.huella_provisoria
+            );
+
+        } catch {
+          return await rechazarYLiberar(
+            "El servicio de verificación criptográfica no está disponible.",
+            503
+          );
+        }
+
+        if (!huellaValida) {
+          return await rechazarYLiberar(
+            "La contraseña provisoria es incorrecta.",
+            401
+          );
+        }
+
+        operacionEmision =
+          secreto.operacion_id;
       }
 
-      // Comprobar la contraseña actual mediante
-      // una nueva autenticación.
+      // 6. Comprobar contraseña actual
+      // mediante Supabase Auth.
 
       const {
         data: autenticacion,
         error: autenticacionError,
-      } = await supabaseAuth.auth.signInWithPassword({
-        email: usuario.email,
-        password: passwordActual,
-      });
+      } =
+        await supabaseAuth.auth.signInWithPassword({
+          email: usuario.email,
+          password: passwordActual,
+        });
 
       if (
         autenticacionError ||
         !autenticacion.session ||
         autenticacion.user?.id !== usuario.id
       ) {
-        await registrarEvento("fallido");
-
-        const liberado =
-          await finalizarOperacion();
-
-        if (!liberado) {
-          return responder(
-            {
-              error:
-                "No se pudo finalizar la verificación. Se requiere revisión administrativa.",
-            },
-            500
-          );
-        }
-
-        return responder(
-          {
-            error:
-              "La contraseña actual es incorrecta o no pudo verificarse.",
-          },
+        return await rechazarYLiberar(
+          "La contraseña actual es incorrecta o no pudo verificarse.",
           401
         );
       }
 
-      // Revalidar que el usuario continúa activo.
+      // 7. Revalidar usuario activo.
 
       const {
         data: perfilActual,
@@ -334,41 +467,36 @@ export async function POST(request: NextRequest) {
           scope: "local",
         });
 
-        await finalizarOperacion();
-
-        return responder(
-          {
-            error: "El usuario no está habilitado.",
-          },
+        return await rechazarYLiberar(
+          "El usuario no está habilitado.",
           403
         );
       }
 
-      // Comprobar nuevamente el vencimiento.
+      // 8. Comprobar nuevamente vigencia.
 
-      if (
-        cambioObligatorio &&
-        new Date(
+      if (cambioObligatorio) {
+        const vencimiento = new Date(
           estadoActual
             .contraseña_provisoria_vence_en
-        ).getTime() <= Date.now()
-      ) {
-        await supabaseAuth.auth.signOut({
-          scope: "local",
-        });
+        ).getTime();
 
-        await finalizarOperacion();
+        if (
+          !Number.isFinite(vencimiento) ||
+          vencimiento <= Date.now()
+        ) {
+          await supabaseAuth.auth.signOut({
+            scope: "local",
+          });
 
-        return responder(
-          {
-            error:
-              "La contraseña provisoria venció.",
-          },
-          403
-        );
+          return await rechazarYLiberar(
+            "La contraseña provisoria venció.",
+            403
+          );
+        }
       }
 
-      // Establecer la contraseña definitiva.
+      // 9. Actualizar contraseña definitiva.
 
       const {
         error: passwordError,
@@ -392,17 +520,52 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // Revocar las sesiones de autenticación
-      // mediante la sesión recién verificada.
+      // 10. Verificar nueva contraseña
+      // y obtener sesión para revocación.
+
+      const {
+        data: nuevaAutenticacion,
+        error: nuevaAutenticacionError,
+      } =
+        await supabaseAuth.auth.signInWithPassword({
+          email: usuario.email,
+          password: passwordNueva,
+        });
+
+      if (
+        nuevaAutenticacionError ||
+        !nuevaAutenticacion.session ||
+        nuevaAutenticacion.user?.id !==
+          usuario.id
+      ) {
+        await registrarEvento("fallido");
+
+        return responder(
+          {
+            error:
+              "No se pudo verificar la nueva contraseña. Se requiere revisión administrativa.",
+          },
+          500
+        );
+      }
+
+      // 11. Revocar todas las sesiones.
 
       const {
         error: sesionesError,
-      } = await supabaseAdmin.auth.admin.signOut(
-        autenticacion.session.access_token,
-        "global"
-      );
+      } =
+        await supabaseAdmin.auth.admin.signOut(
+          nuevaAutenticacion
+            .session.access_token,
+          "global"
+        );
 
       if (sesionesError) {
+        await registrarEvento(
+          "fallido",
+          true
+        );
+
         await registrarEvento("fallido");
 
         return responder(
@@ -414,10 +577,64 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const ahora = new Date().toISOString();
+      const revocacionAuditada =
+        await registrarEvento(
+          "exitoso",
+          true
+        );
 
-      // Actualizar el estado de las credenciales
-      // y establecer una nueva fecha de corte.
+      if (!revocacionAuditada) {
+        await registrarEvento("fallido");
+
+        return responder(
+          {
+            error:
+              "No se pudo auditar la revocación de sesiones.",
+          },
+          500
+        );
+      }
+
+      // 12. Eliminar huella provisoria.
+
+      if (
+        cambioObligatorio &&
+        operacionEmision
+      ) {
+        const {
+          data: secretoEliminado,
+          error: eliminacionError,
+        } = await supabaseAdmin
+          .from("secretos_credenciales")
+          .delete()
+          .eq("usuario_id", usuario.id)
+          .eq(
+            "operacion_id",
+            operacionEmision
+          )
+          .select("usuario_id")
+          .single();
+
+        if (
+          eliminacionError ||
+          !secretoEliminado
+        ) {
+          await registrarEvento("fallido");
+
+          return responder(
+            {
+              error:
+                "No se pudo finalizar la eliminación de la credencial provisoria. Se requiere revisión administrativa.",
+            },
+            500
+          );
+        }
+      }
+
+      // 13. Actualizar estado de seguridad.
+
+      const ahora =
+        new Date().toISOString();
 
       const {
         data: actualizacion,
@@ -427,15 +644,20 @@ export async function POST(request: NextRequest) {
         .update({
           cambio_obligatorio: false,
 
-          contraseña_provisoria_emitida_en: null,
+          contraseña_provisoria_emitida_en:
+            null,
 
-          contraseña_provisoria_vence_en: null,
+          contraseña_provisoria_vence_en:
+            null,
 
-          ultimo_cambio_en: ahora,
+          ultimo_cambio_en:
+            ahora,
 
-          sesiones_invalidas_antes_de: ahora,
+          sesiones_invalidas_antes_de:
+            ahora,
 
-          actualizado_en: ahora,
+          actualizado_en:
+            ahora,
         })
         .eq("usuario_id", usuario.id)
         .eq("operacion_id", operacionId)
@@ -443,7 +665,10 @@ export async function POST(request: NextRequest) {
         .select("usuario_id")
         .single();
 
-      if (actualizacionError || !actualizacion) {
+      if (
+        actualizacionError ||
+        !actualizacion
+      ) {
         await registrarEvento("fallido");
 
         return responder(
@@ -454,6 +679,8 @@ export async function POST(request: NextRequest) {
           500
         );
       }
+
+      // 14. Registrar auditoría.
 
       const auditado =
         await registrarEvento("exitoso");
@@ -468,6 +695,8 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      // 15. Liberar bloqueo.
+
       const finalizado =
         await finalizarOperacion();
 
@@ -481,11 +710,16 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      // 16. Solicitar nuevo inicio de sesión.
+
       return responder({
         ok: true,
+
         mensaje:
           "Contraseña actualizada correctamente.",
+
         cambio_obligatorio: false,
+
         requiere_nuevo_ingreso: true,
       });
 
@@ -504,7 +738,9 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (error instanceof ErrorSeguridad) {
       return responder(
-        { error: error.message },
+        {
+          error: error.message,
+        },
         error.status
       );
     }
