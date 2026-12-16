@@ -6,6 +6,10 @@ import {
   IdentidadProvider,
 } from "@/components/IdentidadProvider";
 
+import {
+  ProteccionSesion,
+} from "@/components/ProteccionSesion";
+
 export const metadata = {
   title: "Seguridad e Higiene",
 
@@ -21,9 +25,11 @@ export default function RootLayout({
   return (
     <html lang="es">
       <body>
-        <IdentidadProvider>
-          {children}
-        </IdentidadProvider>
+        <ProteccionSesion>
+          <IdentidadProvider>
+            {children}
+          </IdentidadProvider>
+        </ProteccionSesion>
       </body>
     </html>
   );
