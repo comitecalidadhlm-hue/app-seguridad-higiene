@@ -15,6 +15,10 @@ import {
   type PerfilSeguridad,
 } from "@/lib/seguridad-servidor";
 
+import {
+  generarHuellaProvisoria,
+} from "@/lib/credenciales-crypto";
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -63,25 +67,36 @@ function generarPassword(): string {
   return resultado.join("");
 }
 
-export async function POST(request: NextRequest) {
+export async function POST(
+  request: NextRequest
+) {
   try {
     const {
       perfil: actor,
       supabaseAdmin,
+      supabaseAuth,
     } = await validarSesion(request);
+
+    // 1. Validar permisos administrativos.
 
     if (
       actor.role !== "dueno" &&
       actor.role !== "administrador"
     ) {
       return responder(
-        { error: "No tenés permisos suficientes." },
+        {
+          error:
+            "No tenés permisos suficientes.",
+        },
         403
       );
     }
 
+    // 2. Verificar habilitación del módulo.
+
     if (
-      process.env.RESTABLECIMIENTO_PASSWORD_HABILITADO
+      process.env
+        .RESTABLECIMIENTO_PASSWORD_HABILITADO
         !== "true"
     ) {
       return responder(
@@ -93,7 +108,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const body = await request.json().catch(() => null);
+    // 3. Validar solicitud.
+
+    const body = await request
+      .json()
+      .catch(() => null);
 
     if (!body || typeof body !== "object") {
       return responder(
@@ -122,7 +141,10 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    if (motivo.length < 5 || motivo.length > 500) {
+    if (
+      motivo.length < 5 ||
+      motivo.length > 500
+    ) {
       return responder(
         {
           error:
@@ -131,6 +153,8 @@ export async function POST(request: NextRequest) {
         400
       );
     }
+
+    // 4. Verificar usuario destinatario.
 
     const {
       data: destino,
@@ -143,7 +167,9 @@ export async function POST(request: NextRequest) {
 
     if (destinoError || !destino) {
       return responder(
-        { error: "Usuario no disponible." },
+        {
+          error: "Usuario no disponible.",
+        },
         404
       );
     }
@@ -163,7 +189,48 @@ export async function POST(request: NextRequest) {
       );
     }
 
+    // 5. Preparar contraseña y huella
+    // antes de bloquear la cuenta.
+
     const operacionId = randomUUID();
+
+    const passwordProvisoria =
+      generarPassword();
+
+    const huellaProvisoria =
+      generarHuellaProvisoria(
+        usuarioId,
+        operacionId,
+        passwordProvisoria
+      );
+
+    // 6. Obtener identidad de autenticación.
+
+    const {
+      data: identidad,
+      error: identidadError,
+    } =
+      await supabaseAdmin.auth.admin.getUserById(
+        usuarioId
+      );
+
+    const emailDestino =
+      identidad?.user?.email;
+
+    if (
+      identidadError ||
+      !emailDestino
+    ) {
+      return responder(
+        {
+          error:
+            "No se pudo verificar la identidad del usuario.",
+        },
+        409
+      );
+    }
+
+    // 7. Adquirir bloqueo exclusivo.
 
     const {
       data: bloqueo,
@@ -176,7 +243,10 @@ export async function POST(request: NextRequest) {
       }
     );
 
-    if (bloqueoError || bloqueo !== true) {
+    if (
+      bloqueoError ||
+      bloqueo !== true
+    ) {
       return responder(
         {
           error:
@@ -187,14 +257,18 @@ export async function POST(request: NextRequest) {
     }
 
     async function registrarEvento(
-      resultado: "exitoso" | "fallido"
+      resultado: "exitoso" | "fallido",
+      evento:
+        | "restablecimiento"
+        | "revocacion_sesiones" =
+          "restablecimiento"
     ) {
       const { error } = await supabaseAdmin
         .from("historial_credenciales")
         .insert({
           usuario_id: usuarioId,
           ejecutado_por: actor.id,
-          evento: "restablecimiento",
+          evento,
           motivo,
           resultado,
         });
@@ -216,8 +290,7 @@ export async function POST(request: NextRequest) {
     }
 
     try {
-      // Revalidar los permisos después de
-      // adquirir el bloqueo.
+      // 8. Revalidar permisos.
 
       const {
         perfil: actorActual,
@@ -240,7 +313,18 @@ export async function POST(request: NextRequest) {
           destinoActual as PerfilSeguridad
         )
       ) {
-        await finalizarOperacion();
+        const liberado =
+          await finalizarOperacion();
+
+        if (!liberado) {
+          return responder(
+            {
+              error:
+                "No se pudo liberar la operación. Se requiere revisión.",
+            },
+            500
+          );
+        }
 
         return responder(
           {
@@ -251,14 +335,56 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const passwordProvisoria =
-        generarPassword();
+      // 9. Establecer vigencia.
 
       const ahora = new Date();
 
       const vencimiento = new Date(
-        ahora.getTime() + 24 * 60 * 60 * 1000
+        ahora.getTime() +
+          24 * 60 * 60 * 1000
       );
+
+      // 10. Guardar exclusivamente la
+      // huella criptográfica.
+
+      const {
+        error: huellaError,
+      } = await supabaseAdmin
+        .from("secretos_credenciales")
+        .upsert(
+          {
+            usuario_id: usuarioId,
+
+            huella_provisoria:
+              huellaProvisoria,
+
+            emitida_en:
+              ahora.toISOString(),
+
+            vence_en:
+              vencimiento.toISOString(),
+
+            operacion_id:
+              operacionId,
+          },
+          {
+            onConflict: "usuario_id",
+          }
+        );
+
+      if (huellaError) {
+        await registrarEvento("fallido");
+
+        return responder(
+          {
+            error:
+              "No se pudo almacenar la verificación criptográfica. La operación permanece bloqueada.",
+          },
+          500
+        );
+      }
+
+      // 11. Activar cambio obligatorio.
 
       const {
         data: credencial,
@@ -288,7 +414,10 @@ export async function POST(request: NextRequest) {
         .select("usuario_id")
         .single();
 
-      if (credencialError || !credencial) {
+      if (
+        credencialError ||
+        !credencial
+      ) {
         await registrarEvento("fallido");
 
         return responder(
@@ -299,6 +428,8 @@ export async function POST(request: NextRequest) {
           500
         );
       }
+
+      // 12. Actualizar contraseña en Auth.
 
       const {
         error: passwordError,
@@ -322,8 +453,88 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      // Actualizar la fecha de corte después
-      // de modificar la contraseña.
+      // 13. Obtener una sesión temporal
+      // para revocar las sesiones del usuario.
+
+      const {
+        data: autenticacion,
+        error: autenticacionError,
+      } =
+        await supabaseAuth.auth.signInWithPassword({
+          email: emailDestino,
+          password: passwordProvisoria,
+        });
+
+      if (
+        autenticacionError ||
+        !autenticacion.session ||
+        autenticacion.user?.id !== usuarioId
+      ) {
+        await registrarEvento(
+          "fallido",
+          "revocacion_sesiones"
+        );
+
+        await registrarEvento("fallido");
+
+        return responder(
+          {
+            error:
+              "No se pudo verificar la nueva credencial. La cuenta permanece bloqueada.",
+          },
+          500
+        );
+      }
+
+      // 14. Revocar sesiones existentes.
+
+      const {
+        error: revocacionError,
+      } =
+        await supabaseAdmin.auth.admin.signOut(
+          autenticacion.session.access_token,
+          "global"
+        );
+
+      if (revocacionError) {
+        await registrarEvento(
+          "fallido",
+          "revocacion_sesiones"
+        );
+
+        await registrarEvento("fallido");
+
+        return responder(
+          {
+            error:
+              "No se pudieron revocar las sesiones anteriores. La cuenta permanece bloqueada.",
+          },
+          500
+        );
+      }
+
+      const revocacionAuditada =
+        await registrarEvento(
+          "exitoso",
+          "revocacion_sesiones"
+        );
+
+      if (!revocacionAuditada) {
+        await registrarEvento("fallido");
+
+        return responder(
+          {
+            error:
+              "No se pudo auditar la revocación de sesiones.",
+          },
+          500
+        );
+      }
+
+      // 15. Actualizar fecha de corte.
+
+      const fechaCorte =
+        new Date().toISOString();
 
       const {
         data: corte,
@@ -332,10 +543,10 @@ export async function POST(request: NextRequest) {
         .from("seguridad_credenciales")
         .update({
           sesiones_invalidas_antes_de:
-            new Date().toISOString(),
+            fechaCorte,
 
           actualizado_en:
-            new Date().toISOString(),
+            fechaCorte,
         })
         .eq("usuario_id", usuarioId)
         .eq("operacion_id", operacionId)
@@ -355,6 +566,8 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      // 16. Registrar auditoría.
+
       const auditado =
         await registrarEvento("exitoso");
 
@@ -367,6 +580,8 @@ export async function POST(request: NextRequest) {
           500
         );
       }
+
+      // 17. Finalizar operación.
 
       const finalizado =
         await finalizarOperacion();
@@ -381,12 +596,22 @@ export async function POST(request: NextRequest) {
         );
       }
 
+      // 18. Mostrar contraseña una única vez.
+
       return responder({
         ok: true,
+
         usuario_id: usuarioId,
-        password_provisoria: passwordProvisoria,
-        emitida_en: ahora.toISOString(),
-        vence_en: vencimiento.toISOString(),
+
+        password_provisoria:
+          passwordProvisoria,
+
+        emitida_en:
+          ahora.toISOString(),
+
+        vence_en:
+          vencimiento.toISOString(),
+
         cambio_obligatorio: true,
       });
 
@@ -405,7 +630,9 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     if (error instanceof ErrorSeguridad) {
       return responder(
-        { error: error.message },
+        {
+          error: error.message,
+        },
         error.status
       );
     }
