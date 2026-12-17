@@ -3,7 +3,7 @@ import {
   NextResponse,
 } from "next/server";
 
-import { randomBytes } from "node:crypto";
+import { randomUUID } from "node:crypto";
 
 import {
   validarSesion,
@@ -12,9 +12,13 @@ import {
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+export const maxDuration = 60;
 
 const EMAIL_DESTINO =
   "dlconsultora.asesor@gmail.com";
+
+const MOTIVO =
+  "Segunda emision controlada para entrega inicial";
 
 function responder(
   datos: Record<string, unknown>,
@@ -24,6 +28,7 @@ function responder(
     status,
     headers: {
       "Cache-Control": "no-store",
+      Pragma: "no-cache",
     },
   });
 }
@@ -49,9 +54,50 @@ export async function POST(
       .json()
       .catch(() => null);
 
-    if (body?.confirmacion !== "ENTREGA") {
+    if (
+      body?.confirmacion !==
+      "ENTREGA DEFINITIVA"
+    ) {
       return responder(
         { error: "Confirmación inválida." },
+        400
+      );
+    }
+
+    const password =
+      typeof body.password === "string"
+        ? body.password
+        : "";
+
+    const confirmacionPassword =
+      typeof body.confirmacion_password === "string"
+        ? body.confirmacion_password
+        : "";
+
+    if (
+      password.length < 16 ||
+      password.length > 64 ||
+      Buffer.byteLength(password, "utf8") > 72 ||
+      !/[A-Z]/.test(password) ||
+      !/[a-z]/.test(password) ||
+      !/[0-9]/.test(password) ||
+      !/[^A-Za-z0-9\s]/.test(password)
+    ) {
+      return responder(
+        {
+          error:
+            "La contraseña debe tener al menos 16 caracteres, mayúsculas, minúsculas, números y símbolos.",
+        },
+        400
+      );
+    }
+
+    if (password !== confirmacionPassword) {
+      return responder(
+        {
+          error:
+            "Las contraseñas no coinciden.",
+        },
         400
       );
     }
@@ -67,7 +113,10 @@ export async function POST(
 
     if (usuariosError) {
       return responder(
-        { error: "No se pudo consultar el usuario." },
+        {
+          error:
+            "No se pudo consultar el usuario.",
+        },
         500
       );
     }
@@ -98,10 +147,14 @@ export async function POST(
       perfilError ||
       !perfilDestino ||
       perfilDestino.role !== "administrador" ||
-      perfilDestino.activo !== true
+      perfilDestino.activo !== true ||
+      destino.id === perfil.id
     ) {
       return responder(
-        { error: "Perfil destinatario inválido." },
+        {
+          error:
+            "Perfil destinatario inválido.",
+        },
         403
       );
     }
@@ -130,30 +183,7 @@ export async function POST(
       );
     }
 
-    const motivo =
-      "Restablecimiento excepcional para entrega inicial";
-
-    const {
-      data: anterior,
-      error: anteriorError,
-    } = await supabaseAdmin
-      .from("historial_credenciales")
-      .select("id")
-      .eq("usuario_id", destino.id)
-      .eq("motivo", motivo)
-      .limit(1);
-
-    if (anteriorError || anterior?.length) {
-      return responder(
-        {
-          error:
-            "La entrega ya fue procesada o requiere revisión.",
-        },
-        409
-      );
-    }
-
-    const operacionId = crypto.randomUUID();
+    const operacionId = randomUUID();
 
     const {
       data: bloqueo,
@@ -166,144 +196,314 @@ export async function POST(
       }
     );
 
-    if (bloqueoError || bloqueo !== true) {
+    if (
+      bloqueoError ||
+      bloqueo !== true
+    ) {
       return responder(
-        { error: "No se pudo iniciar la operación." },
+        {
+          error:
+            "No se pudo iniciar la operación.",
+        },
         409
       );
     }
 
-    const password =
-      randomBytes(18).toString("base64url") +
-      "Aa7!";
+    async function finalizarOperacion() {
+      const { data, error } =
+        await supabaseAdmin.rpc(
+          "finalizar_operacion_credenciales",
+          {
+            p_usuario_id: destino!.id,
+            p_operacion_id: operacionId,
+          }
+        );
 
-    const { error: passwordError } =
-      await supabaseAdmin.auth.admin.updateUserById(
-        destino.id,
-        { password }
-      );
-
-    if (passwordError) {
-      return responder(
-        {
-          error:
-            "No se pudo actualizar la contraseña. Se requiere revisión.",
-        },
-        500
-      );
+      return !error && data === true;
     }
 
-    const {
-      data: autenticacion,
-      error: autenticacionError,
-    } =
-      await supabaseAuth.auth.signInWithPassword({
-        email: EMAIL_DESTINO,
-        password,
-      });
-
-    if (
-      autenticacionError ||
-      !autenticacion.session ||
-      autenticacion.user?.id !== destino.id
+    async function registrarEvento(
+      resultado: "exitoso" | "fallido",
+      evento:
+        | "restablecimiento"
+        | "revocacion_sesiones" =
+          "restablecimiento"
     ) {
-      return responder(
-        {
-          error:
-            "No se pudo verificar la nueva contraseña.",
-        },
-        500
-      );
-    }
-
-    const { error: revocacionError } =
-      await supabaseAdmin.auth.admin.signOut(
-        autenticacion.session.access_token,
-        "global"
-      );
-
-    if (revocacionError) {
-      return responder(
-        {
-          error:
-            "No se pudieron revocar las sesiones anteriores.",
-        },
-        500
-      );
-    }
-
-    const ahora = new Date().toISOString();
-
-    const {
-      data: actualizado,
-      error: actualizacionError,
-    } = await supabaseAdmin
-      .from("seguridad_credenciales")
-      .update({
-        ultimo_cambio_en: ahora,
-        sesiones_invalidas_antes_de: ahora,
-        actualizado_en: ahora,
-        cambio_obligatorio: false,
-      })
-      .eq("usuario_id", destino.id)
-      .eq("operacion_id", operacionId)
-      .select("usuario_id")
-      .single();
-
-    if (actualizacionError || !actualizado) {
-      return responder(
-        {
-          error:
-            "No se pudo actualizar el estado de seguridad.",
-        },
-        500
-      );
-    }
-
-    const { error: auditoriaError } =
-      await supabaseAdmin
+      const { error } = await supabaseAdmin
         .from("historial_credenciales")
         .insert({
-          usuario_id: destino.id,
+          usuario_id: destino!.id,
           ejecutado_por: perfil.id,
-          evento: "restablecimiento",
-          motivo,
-          resultado: "exitoso",
+          evento,
+          motivo: MOTIVO,
+          resultado,
         });
 
-    if (auditoriaError) {
-      return responder(
-        { error: "No se pudo registrar la auditoría." },
-        500
-      );
+      return !error;
     }
 
-    const {
-      data: finalizado,
-      error: finalizacionError,
-    } = await supabaseAdmin.rpc(
-      "finalizar_operacion_credenciales",
-      {
-        p_usuario_id: destino.id,
-        p_operacion_id: operacionId,
+    try {
+      const {
+        perfil: actorActual,
+      } = await validarSesion(request);
+
+      const {
+        data: destinoActual,
+        error: destinoActualError,
+      } = await supabaseAdmin
+        .from("profiles")
+        .select("role, activo")
+        .eq("id", destino.id)
+        .single();
+
+      const {
+        data: estadoActual,
+        error: estadoError,
+      } = await supabaseAdmin
+        .from("seguridad_credenciales")
+        .select("*")
+        .eq("usuario_id", destino.id)
+        .eq("operacion_id", operacionId)
+        .eq("operacion_en_curso", true)
+        .single();
+
+      if (
+        actorActual.role !== "dueno" ||
+        destinoActualError ||
+        destinoActual?.role !== "administrador" ||
+        destinoActual?.activo !== true ||
+        estadoError ||
+        !estadoActual ||
+        estadoActual.cambio_obligatorio
+      ) {
+        await finalizarOperacion();
+
+        return responder(
+          {
+            error:
+              "Las condiciones de seguridad cambiaron.",
+          },
+          409
+        );
       }
-    );
 
-    if (
-      finalizacionError ||
-      finalizado !== true
-    ) {
+      // Verificar que esta segunda emisión
+      // no haya sido ejecutada anteriormente.
+
+      const {
+        data: anterior,
+        error: anteriorError,
+      } = await supabaseAdmin
+        .from("historial_credenciales")
+        .select("id")
+        .eq("usuario_id", destino.id)
+        .eq("evento", "restablecimiento")
+        .eq("motivo", MOTIVO)
+        .eq("resultado", "exitoso")
+        .limit(1);
+
+      if (
+        anteriorError ||
+        anterior?.length
+      ) {
+        const liberado =
+          await finalizarOperacion();
+
+        return responder(
+          {
+            error: liberado
+              ? "La segunda emisión ya fue realizada o no pudo verificarse."
+              : "Se requiere revisión administrativa.",
+          },
+          liberado ? 409 : 500
+        );
+      }
+
+      // Actualizar exclusivamente
+      // la contraseña del destinatario.
+
+      const {
+        error: passwordError,
+      } =
+        await supabaseAdmin.auth.admin.updateUserById(
+          destino.id,
+          { password }
+        );
+
+      if (passwordError) {
+        await registrarEvento("fallido");
+
+        return responder(
+          {
+            error:
+              "No se pudo actualizar la contraseña. Se requiere revisión.",
+          },
+          500
+        );
+      }
+
+      // Verificar la contraseña establecida.
+
+      const {
+        data: autenticacion,
+        error: autenticacionError,
+      } =
+        await supabaseAuth.auth.signInWithPassword({
+          email: EMAIL_DESTINO,
+          password,
+        });
+
+      if (
+        autenticacionError ||
+        !autenticacion.session ||
+        autenticacion.user?.id !== destino.id
+      ) {
+        await registrarEvento("fallido");
+
+        return responder(
+          {
+            error:
+              "No se pudo verificar la nueva contraseña.",
+          },
+          500
+        );
+      }
+
+      // Revocar sesiones anteriores.
+
+      const {
+        error: revocacionError,
+      } =
+        await supabaseAdmin.auth.admin.signOut(
+          autenticacion.session.access_token,
+          "global"
+        );
+
+      if (revocacionError) {
+        await registrarEvento(
+          "fallido",
+          "revocacion_sesiones"
+        );
+
+        await registrarEvento("fallido");
+
+        return responder(
+          {
+            error:
+              "No se pudieron revocar las sesiones.",
+          },
+          500
+        );
+      }
+
+      const revocacionAuditada =
+        await registrarEvento(
+          "exitoso",
+          "revocacion_sesiones"
+        );
+
+      if (!revocacionAuditada) {
+        return responder(
+          {
+            error:
+              "No se pudo auditar la revocación.",
+          },
+          500
+        );
+      }
+
+      const ahora =
+        new Date().toISOString();
+
+      const {
+        data: actualizado,
+        error: actualizacionError,
+      } = await supabaseAdmin
+        .from("seguridad_credenciales")
+        .update({
+          ultimo_cambio_en: ahora,
+
+          sesiones_invalidas_antes_de: ahora,
+
+          actualizado_en: ahora,
+
+          cambio_obligatorio: false,
+
+          contraseña_provisoria_emitida_en:
+            null,
+
+          contraseña_provisoria_vence_en:
+            null,
+
+          restablecido_por: perfil.id,
+        })
+        .eq("usuario_id", destino.id)
+        .eq("operacion_id", operacionId)
+        .eq("operacion_en_curso", true)
+        .select("usuario_id")
+        .single();
+
+      if (
+        actualizacionError ||
+        !actualizado
+      ) {
+        await registrarEvento("fallido");
+
+        return responder(
+          {
+            error:
+              "No se pudo actualizar el estado de seguridad.",
+          },
+          500
+        );
+      }
+
+      const auditado =
+        await registrarEvento("exitoso");
+
+      if (!auditado) {
+        return responder(
+          {
+            error:
+              "No se pudo registrar la auditoría.",
+          },
+          500
+        );
+      }
+
+      const finalizado =
+        await finalizarOperacion();
+
+      if (!finalizado) {
+        return responder(
+          {
+            error:
+              "Se requiere revisión administrativa.",
+          },
+          500
+        );
+      }
+
+      // No devolver la contraseña.
+
+      return responder({
+        ok: true,
+        email: EMAIL_DESTINO,
+        mensaje:
+          "Contraseña establecida correctamente.",
+      });
+
+    } catch {
+      await registrarEvento("fallido");
+
       return responder(
-        { error: "Se requiere revisión administrativa." },
+        {
+          error:
+            "Operación interrumpida. Se requiere revisión.",
+        },
         500
       );
     }
-
-    return responder({
-      ok: true,
-      email: EMAIL_DESTINO,
-      password,
-    });
 
   } catch (error) {
     if (error instanceof ErrorSeguridad) {
@@ -316,7 +516,7 @@ export async function POST(
     return responder(
       {
         error:
-          "Operación interrumpida. Se requiere revisión.",
+          "No se pudo completar la entrega.",
       },
       500
     );
